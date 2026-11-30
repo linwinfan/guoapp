@@ -67,6 +67,11 @@ def current_version():
     return match.group(1), int(match.group(2))
 
 
+def bump_patch(base):
+    major, minor, patch = base.split('.')
+    return f'{major}.{minor}.{int(patch) + 1}'
+
+
 def set_version(base, build):
     path = ROOT / 'pubspec.yaml'
     text = path.read_text(encoding='utf-8')
@@ -264,15 +269,24 @@ def main():
 
     if options.dry_run:
         rollback()
-        action = f'递增构建号发布 {base}+{build + 1}（tag {slug(f"{base}+{build + 1}")}）' \
-            if already_published else f'沿用 {base}+{build} 覆盖重发（tag {slug(f"{base}+{build}")}）'
+        if already_published:
+            next_base = bump_patch(base) if incoming else base
+            next_version = f'{next_base}+{build + 1}'
+            action = f'发布新版本 {next_version}（tag {slug(next_version)}）'
+        else:
+            next_version = f'{base}+{build}'
+            action = f'沿用 {next_version} 覆盖重发（tag {slug(next_version)}）'
         print(f'[DRY-RUN] 合并与全部验证通过；正式发布时{action}；本次已回滚，未改动仓库', flush=True)
         return 0
 
     if already_published:
+        titles = upstream_titles(revision) if incoming else changelog_section(base, build)
+        if incoming:
+            base = bump_patch(base)
         build += 1
+        require(build < 1000, 'VERSION',
+                f'构建号将到 {build}，超出 Android versionCode 的 1000 上限，需人工处理')
         set_version(base, build)
-        titles = upstream_titles(revision) if incoming else changelog_section(base, build - 1)
         section = '\n'.join(f'- {t}' for t in titles) or '- 同步上游改动。'
         text = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
         text = text.replace('\n## ', f'\n## {base}+{build}\n\n{section}\n\n## ', 1)
@@ -347,20 +361,31 @@ def main():
     notes = f'{notes}\n\n同步上游 Xanerix/guoapp 改动，内置红果站源。' if notes \
         else '同步上游 Xanerix/guoapp 改动，内置红果站源。'
     files = [str(p) for p in renamed] + [str(OUTPUT_DIRECTORY / RELEASE_ASSET)]
-    if release_exists(new_tag):
-        code, _ = run(['gh', 'release', 'upload', new_tag, *files,
-                       '--repo', repo_slug(), '--clobber'], check=False)
-        require(code == 0, 'RELEASE', f'Release {new_tag} 已存在但更新资产失败，未推送')
-    else:
-        code, _ = run(['gh', 'release', 'create', new_tag, *files, '--repo', repo_slug(),
-                       '--target', run(['git', 'rev-parse', 'HEAD'])[1].strip(),
-                       '--title', f'小果影视 {base}+{build}', '--notes', notes], check=False)
-        require(code == 0, 'RELEASE', f'Release {new_tag} 创建失败，未推送')
 
+    # GitHub 要求 Release 的目标提交已经推送，先推 main 再发布。
     code, _ = run(['git', 'push', FORK_REMOTE, 'HEAD:main'], check=False)
-    require(code == 0, 'PUSH', f'Release 已发布但推送 main 失败，需要手工 git push：{new_tag}')
-    code, _ = run(['git', 'push', FORK_REMOTE, f'tags/{new_tag}'], check=False)
-    require(code == 0, 'PUSH', f'推送 tag 失败，需要手工推送：{new_tag}')
+    require(code == 0, 'PUSH', '推送 main 失败，Release 需要已推送的提交作为目标，未发布')
+    head_sha = run(['git', 'rev-parse', 'HEAD'])[1].strip()
+
+    if release_exists(new_tag):
+        code, text = run(['gh', 'release', 'upload', new_tag, *files,
+                          '--repo', repo_slug(), '--clobber'], check=False)
+        if code != 0:
+            print(text.strip()[-400:], flush=True)
+        require(code == 0, 'RELEASE',
+                f'Release {new_tag} 已存在但更新资产失败，代码已推送，需手工补传产物')
+    else:
+        code, text = run(['gh', 'release', 'create', new_tag, *files, '--repo', repo_slug(),
+                          '--target', head_sha,
+                          '--title', f'小果影视 {base}+{build}', '--notes', notes], check=False)
+        if code != 0:
+            print(text.strip()[-400:], flush=True)
+        require(code == 0, 'RELEASE',
+                f'Release {new_tag} 创建失败，代码已推送，需手工发布 {base}+{build}')
+
+    # gh 创建 Release 时已在远端建 tag，只有本地存在同名 tag 时才需要补推。
+    if run(['git', 'rev-parse', '-q', '--verify', f'refs/tags/{new_tag}'], check=False)[0] == 0:
+        run(['git', 'push', FORK_REMOTE, f'tags/{new_tag}'], check=False)
 
     print(f'[OK] 已发布 {base}+{build}（tag {new_tag}），合并上游 {incoming} 个提交', flush=True)
     return 0

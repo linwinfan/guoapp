@@ -158,11 +158,11 @@ Windows 数据目录为 `%APPDATA%\<包名>`：`Runner.rc` 不设 CompanyName，
 1. 工作区必须干净、`gh` 必须已登录，否则直接停止。
 2. `git merge-tree` 预演合并。有冲突时**只报告冲突文件、不合并、不发布**，退出码 2，等人工处理。
 3. 无冲突才 `git merge --no-ff` 合入上游原提交。随后 `dart analyze`、`flutter test`、`go vet`、`go test` 任一失败即 `git reset --hard` 回滚合并，不发布。
-4. 版本号按 `CLAUDE.md` 的规则处理：当前 `x.y.z+N` 已有 Release 时递增构建号并写 `CHANGELOG.md` 新节；尚未发布时沿用当前版本号覆盖重发。构建号必须小于 1000。
+4. 版本号按 `CLAUDE.md` 的规则处理：当前 `x.y.z+N` 已有 Release 时同时递增版本号与构建号（合入了上游提交才升 `z`，仅本地改动时只升构建号），并按上游提交标题写 `CHANGELOG.md` 新节；尚未发布时沿用当前版本号覆盖重发。构建号必须小于 1000，逼近上限时脚本停止等人工处理。
 5. 依次 `scripts/build_native.py --platform android`（带 `BUNDLED_MODULES=bundled-modules/hongguo`，确保内置红果）、清理中间产物、`flutter build apk --release --split-per-abi`，产物按 `guoapp-{version}-{abi}.apk` 收进 `dist/sync/`。
 6. `scripts/release_manifest.py` 生成 `guoapp-update.json`，逐个回读校验 MD5。
 7. 用 `apksigner` 比对新包与最近已发布 Release 的证书 SHA-256，不一致时停止（覆盖安装会失败）。
-8. 创建或 `--clobber` 更新 Release，成功后才 `git push origin HEAD:main` 和 tag；推送失败会打印需要手工补推的内容。
+8. 先 `git push origin HEAD:main`（GitHub 要求 Release 的目标提交已经推送，否则创建 Release 报 `target_commitish is invalid`），再创建或 `--clobber` 更新 Release，tag 由 `gh` 直接建在远端。发布失败时代码已经推送，会打印需要手工补发的版本与 tag。
 
 `--dry-run` 只做到第 3 步为止并回滚，不构建不发布，用于确认「今天能不能自动发」。退出码：0 已发布或无需动作，1 前置条件或验证不满足，2 上游冲突需人工处理。
 
