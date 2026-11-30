@@ -142,10 +142,12 @@ def upstream_titles(revision):
     _, text = run(['git', 'log', '--no-merges', '--format=%s', revision])
     titles = []
     for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith(('docs:', 'chore(', 'build(')):
+        raw = line.strip()
+        if not raw or raw.startswith(('docs:', 'chore(', 'build(')):
             continue
-        titles.append(line)
+        title = re.sub(r'^[a-z]+(\([^)]*\))?!?:\s*', '', raw)
+        if title and title not in titles:
+            titles.append(title)
     return titles
 
 
@@ -215,6 +217,7 @@ def main():
     print(f'[INFO] 上游新提交 {incoming} 个，本地未推送提交 {unpublished_commits} 个，'
           f'当前版本 {base}+{build} 发布状态 {already_published}', flush=True)
 
+    notes_titles = []
     if incoming:
         code, text = run(['git', 'merge-tree', '--write-tree', '--name-only',
                           'HEAD', f'{UPSTREAM_REMOTE}/main'], check=False)
@@ -238,6 +241,7 @@ def main():
         if code != 0:
             run(['git', 'merge', '--abort'], check=False)
             report('MERGE', '预演无冲突但实际合并失败，已回滚，等待人工处理')
+        notes_titles = upstream_titles(f'{before}..{UPSTREAM_REMOTE}/main')
         print(f'[INFO] 已合并上游 {incoming} 个提交', flush=True)
     else:
         before = run(['git', 'rev-parse', 'HEAD'])[1].strip()
@@ -280,7 +284,7 @@ def main():
         return 0
 
     if already_published:
-        titles = upstream_titles(revision) if incoming else changelog_section(base, build)
+        titles = notes_titles if incoming else changelog_section(base, build)
         if incoming:
             base = bump_patch(base)
         build += 1
