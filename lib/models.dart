@@ -400,12 +400,14 @@ class CatalogPage {
 class PlaybackPlan {
   const PlaybackPlan({
     required this.url,
+    this.decryptedUrl = '',
     this.headers = const {},
     this.decryptionKey = '',
     this.quality = 0,
     this.qualities = const [],
     this.session = '',
     this.danmakuId = '',
+    this.danmakuLocal = false,
     this.prefetchedBytes = 0,
     this.expiresAt = 0,
     this.routeIndex = 0,
@@ -413,20 +415,24 @@ class PlaybackPlan {
     this.local = false,
   });
   final String url;
+  final String decryptedUrl;
   final Map<String, String> headers;
   final String decryptionKey;
   final int quality;
   final List<int> qualities;
   final String session;
   final String danmakuId;
+  final bool danmakuLocal;
   final int prefetchedBytes;
   final int expiresAt;
   final int routeIndex;
   final int routeCount;
   final bool local;
   bool get hasAlternative => session.isNotEmpty && routeIndex + 1 < routeCount;
+  String get decryptedOrRawUrl => decryptedUrl.isNotEmpty ? decryptedUrl : url;
   factory PlaybackPlan.fromJson(Map<String, dynamic> json) => PlaybackPlan(
     url: json['url'] as String? ?? '',
+    decryptedUrl: json['decryptedUrl'] as String? ?? '',
     local: json['local'] == true,
     headers: (json['headers'] as Map? ?? {}).map(
       (key, value) => MapEntry(key.toString(), value.toString()),
@@ -437,6 +443,7 @@ class PlaybackPlan {
       ..sort((a, b) => b.compareTo(a)),
     session: json['session'] as String? ?? '',
     danmakuId: json['danmakuId'] as String? ?? '',
+    danmakuLocal: json['danmakuLocal'] == true,
     prefetchedBytes: intValue(json['prefetchedBytes']),
     expiresAt: intValue(json['expiresAt']),
     routeIndex: intValue(json['routeIndex']),
@@ -492,10 +499,16 @@ class DownloadJob {
     this.created = 0,
     this.revision = 0,
     this.archived = false,
+    this.durationMs = 0,
+    this.danmakuCached = false,
+    this.danmakuCount = 0,
   });
   final int created;
   final int revision;
   final bool archived;
+  final int durationMs;
+  final bool danmakuCached;
+  final int danmakuCount;
   final String id;
   final Drama drama;
   final Episode episode;
@@ -537,6 +550,9 @@ class DownloadJob {
     created: intValue(value['created']),
     revision: intValue(value['revision']),
     archived: value['archived'] == true,
+    durationMs: intValue(value['durationMs']),
+    danmakuCached: value['danmakuCached'] == true,
+    danmakuCount: intValue(value['danmakuCount']),
   );
 }
 

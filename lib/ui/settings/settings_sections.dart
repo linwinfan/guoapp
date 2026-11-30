@@ -30,15 +30,17 @@ import 'diary_view.dart';
 import 'settings_rows.dart';
 import 'player_bindings_settings.dart';
 import 'storage_view.dart';
+import 'webdav_card.dart';
 
 enum SettingsGroup {
   appearance('外观', Icons.palette_outlined),
   playback('播放', Icons.play_arrow_rounded),
+  bindings('控制', Icons.keyboard_outlined),
   danmaku('弹幕', Icons.subtitles_outlined),
-  bindings('按键', Icons.keyboard_outlined),
   slacking('摸鱼', Icons.set_meal_outlined),
   download('下载', Icons.download_rounded),
   storage('存储', Icons.folder_outlined),
+  backup('备份', Icons.cloud_sync_outlined),
   proxy('代理', Icons.language_rounded),
   users('用户', Icons.manage_accounts_outlined),
   about('关于', Icons.info_outline_rounded),
@@ -62,6 +64,14 @@ const _noDownload = '当前用户没有下载权限';
 const _proxyModes = {'auto': '自动', 'direct': '直连', 'manual': '手动代理'};
 const _sourceProxyModes = {'follow': '跟随全局', ..._proxyModes};
 const _counts = {1: '1', 2: '2', 3: '3', 4: '4', 5: '5', 6: '6'};
+const _androidEngines = {
+  AndroidPlayerEngine.exoplayer: 'ExoPlayer（默认）',
+  AndroidPlayerEngine.mpv: 'mpv（兼容）',
+};
+const _exoDecoders = {
+  TelevisionDecoder.optimized: '默认（硬解优先）',
+  TelevisionDecoder.software: '软解（兼容）',
+};
 const _decoders = {
   TelevisionDecoder.optimized: '默认',
   TelevisionDecoder.hardware: '硬解（兼容）',
@@ -70,7 +80,6 @@ const _decoders = {
 const _iosDecoders = {..._decoders, TelevisionDecoder.hardwareDirect: '硬解（直通）'};
 const _androidDecoders = {
   ..._decoders,
-  TelevisionDecoder.hardwareSwapUv: '硬解（修正偏蓝）',
   TelevisionDecoder.hardwareDirect: '硬解（直通）',
 };
 const _links = [
@@ -116,6 +125,7 @@ class SettingsSection extends StatelessWidget {
               SettingsGroup.slacking => _slacking(context),
               SettingsGroup.download => _download(context),
               SettingsGroup.storage => _storage(),
+              SettingsGroup.backup => _backup(),
               SettingsGroup.proxy => _proxy(context),
               SettingsGroup.users => [UsersView(store: store, open: open)],
               SettingsGroup.about => _about(context),
@@ -207,29 +217,52 @@ class SettingsSection extends StatelessWidget {
       ),
       SettingsCard(
         children: [
+          if (Platform.isAndroid)
+            ValueTile<AndroidPlayerEngine>(
+              title: '播放内核',
+              subtitle:
+                  'ExoPlayer 占用更低、支持单实例无感连播；播放失败会自动改用 mpv，也可手动切换，下次打开视频时生效',
+              options: _androidEngines,
+              value: preferences.androidEngine,
+              onChanged: (engine) =>
+                  savePreferences(preferences.copyWith(androidEngine: engine)),
+            ),
           ValueTile<TelevisionDecoder>(
             title: '解码方式',
             subtitle: Platform.isIOS
                 ? '默认和硬解直通支持画中画，遇到播放问题可切换兼容模式。下次打开视频时生效'
+                : Platform.isAndroid &&
+                      preferences.androidEngine == AndroidPlayerEngine.exoplayer
+                ? '硬解失败会自动回退系统软解，画面异常时可手动切换软解。下次打开视频时生效'
                 : '有声音没画面或卡顿时可换兼容方式，下次打开视频时生效',
             options: Platform.isAndroid
-                ? _androidDecoders
+                ? (preferences.androidEngine == AndroidPlayerEngine.exoplayer
+                      ? _exoDecoders
+                      : _androidDecoders)
                 : Platform.isIOS
                 ? _iosDecoders
                 : _decoders,
-            value: preferences.televisionDecoder,
+            value:
+                Platform.isAndroid &&
+                    preferences.androidEngine ==
+                        AndroidPlayerEngine.exoplayer &&
+                    preferences.televisionDecoder != TelevisionDecoder.software
+                ? TelevisionDecoder.optimized
+                : preferences.televisionDecoder,
             onChanged: (decoder) => savePreferences(
               preferences.copyWith(televisionDecoder: decoder),
             ),
           ),
           if (Platform.isAndroid) const _RenderingTile(),
-          SwitchTile(
-            title: '预开下一集',
-            subtitle: '提前打开下一集的播放器，切集无需等待',
-            value: preferences.preopens(television: television),
-            onChanged: (value) =>
-                savePreferences(preferences.copyWith(preopen: value)),
-          ),
+          if (!Platform.isAndroid ||
+              preferences.androidEngine == AndroidPlayerEngine.mpv)
+            SwitchTile(
+              title: '预开下一集',
+              subtitle: '提前打开下一集的播放器，切集无需等待',
+              value: preferences.preopens(television: television),
+              onChanged: (value) =>
+                  savePreferences(preferences.copyWith(preopen: value)),
+            ),
           if (!television)
             SwitchTile(
               title: '横屏视频也使用竖屏样式',
@@ -438,6 +471,18 @@ class SettingsSection extends StatelessWidget {
                       savePreferences(preferences.copyWith(includeVip: value))
                 : null,
           ),
+          SwitchTile(
+            title: '下载时同时缓存弹幕',
+            subtitle: canDownload
+                ? '支持弹幕的站源在视频下载完成后自动缓存弹幕，离线播放时优先使用'
+                : _noDownload,
+            value: preferences.downloadDanmaku,
+            onChanged: canDownload
+                ? (value) => savePreferences(
+                    preferences.copyWith(downloadDanmaku: value),
+                  )
+                : null,
+          ),
         ],
       ),
       SettingsCard(
@@ -520,6 +565,12 @@ class SettingsSection extends StatelessWidget {
   List<Widget> _storage() => [
     if (!store.canDownload) const _Note(_noDownload),
     StorageView(store: store),
+  ];
+
+  List<Widget> _backup() => [
+    WebDavCard(store: store),
+    _BackupCard(store: store),
+    const _Note('WebDAV 仅同步当前用户的追剧、追剧更新状态和观看记录，密码仅保存在本机，不会进入备份文件。'),
   ];
 
   List<Widget> _proxy(BuildContext context) {
@@ -711,7 +762,6 @@ class SettingsSection extends StatelessWidget {
         ),
       ],
     ),
-    _BackupCard(store: store),
   ];
 }
 

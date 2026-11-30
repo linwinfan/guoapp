@@ -154,16 +154,22 @@ class _SettingsPageState extends State<SettingsPage> {
       SettingsGroup.playback => '倍速、清晰度、解码与手势',
       SettingsGroup.danmaku => '字号、颜色、显示区域与屏蔽词',
       SettingsGroup.bindings =>
-        Platform.isWindows || Platform.isMacOS ? '老板键、播放器快捷键与滚轮' : '播放器快捷键与滚轮',
+        Platform.isWindows || Platform.isMacOS
+            ? '老板键、播放器键位与鼠标控制'
+            : '播放器键位与鼠标控制',
       SettingsGroup.slacking => Platform.isWindows ? '老板键开关、小窗贴边隐藏' : '老板键开关',
       SettingsGroup.download =>
         Platform.isAndroid ? '默认画质、同时下载数量、自动导出' : '默认画质、VIP 集、同时下载数量',
       SettingsGroup.storage => '下载目录、清理缓存、删除全部数据',
+      SettingsGroup.backup =>
+        scope.webDavSync?.configured == true
+            ? 'WebDAV 已配置 · 导出与恢复备份'
+            : 'WebDAV 云同步、导出与恢复备份',
       SettingsGroup.proxy => '连接方式、代理地址',
       SettingsGroup.users => '当前：${store.profile.name}',
       SettingsGroup.about =>
         scope.version.isEmpty ? '版本未知' : '版本 ${scope.version}',
-      SettingsGroup.diagnostics => '播放调试日记、备份与恢复',
+      SettingsGroup.diagnostics => '播放调试日记',
     };
   }
 
@@ -248,11 +254,12 @@ class _SettingsPageState extends State<SettingsPage> {
       settingsSplit(context) ? _split(context) : _phone(context);
 
   Widget _phone(BuildContext context) {
-    final television = AppScope.of(context).television;
+    final scope = AppScope.of(context);
+    final television = scope.television;
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
       body: ListenableBuilder(
-        listenable: widget.store,
+        listenable: Listenable.merge([widget.store, ?scope.webDavSync]),
         builder: (context, _) => ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [

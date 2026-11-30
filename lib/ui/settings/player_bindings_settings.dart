@@ -1,10 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../desktop_player_bindings.dart';
 import '../../local_store.dart';
+import '../player/player_input.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/group_card.dart';
 import 'boss_key_tile.dart';
@@ -14,29 +16,28 @@ class PlayerBindingsSettings extends StatelessWidget {
   const PlayerBindingsSettings({super.key, required this.store});
   final LocalStore store;
 
-  Future<void> _key(BuildContext context, PlayerInputAction action) async {
-    final bindings = store.playbackPreferences.desktopBindings;
-    final choice = await showDialog<({bool reset, PlayerKeyBinding? key})>(
+  Future<void> _choose(BuildContext context, PlayerInputAction action) async {
+    final initial = store.playbackPreferences.desktopBindings;
+    final choice = await showDialog<List<PlayerInputBinding?>>(
       context: context,
-      builder: (_) => _KeyDialog(action: action, bindings: bindings),
+      builder: (_) => _InputDialog(action: action, bindings: initial),
     );
     if (choice == null || !context.mounted) return;
     final preferences = store.playbackPreferences;
     final current = preferences.desktopBindings;
-    if (choice.reset) {
-      if (current.resetConflict(action) != null) return;
-    } else if (choice.key != null &&
-        current.conflict(choice.key!, action) != null) {
-      return;
+    for (var i = 0; i < 2; i++) {
+      final item = choice[i];
+      if (item == null) continue;
+      if (!item.allowedFor(action)) return;
+      final owner = current.conflict(item, action);
+      if (owner != null && owner != action) return;
     }
+    var next = current.setSlot(action, 0, choice[0]);
+    next = next.setSlot(action, 1, choice[1]);
     await saveSetting(
       context,
       () => store.setPlaybackPreferences(
-        preferences.copyWith(
-          desktopBindings: choice.reset
-              ? current.resetKey(action)
-              : current.withKey(action, choice.key),
-        ),
+        preferences.copyWith(desktopBindings: next),
       ),
     );
   }
@@ -45,68 +46,22 @@ class PlayerBindingsSettings extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: store,
     builder: (context, _) {
-      final preferences = store.playbackPreferences;
-      final bindings = preferences.desktopBindings;
+      final bindings = store.playbackPreferences.desktopBindings;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 12,
         children: [
           if (Platform.isWindows || Platform.isMacOS)
             const SettingsCard(children: [BossKeyTile()]),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(4, 4, 4, 0),
-            child: Text(
-              '以下按键与滚轮操作在电脑播放器中生效。键盘可使用组合键，Esc 和 Tab 保留用于返回和焦点导航。未自定义的操作保持当前布局的默认设置。',
-            ),
-          ),
           SettingsCard(
             children: [
-              for (final action in PlayerInputAction.values.where(
-                (action) => action != PlayerInputAction.none,
-              ))
+              for (final action in PlayerInputAction.values)
                 SettingsTile(
                   title: action.label,
-                  value: bindings.bindings(action).isEmpty
-                      ? '不绑定'
-                      : bindings
-                            .bindings(action)
-                            .map((key) => key.label)
-                            .join('、'),
-                  onTap: () => _key(context, action),
-                ),
-            ],
-          ),
-          SettingsCard(
-            children: [
-              for (final up in [true, false])
-                ValueTile<String>(
-                  title: up ? '滚轮向上' : '滚轮向下',
-                  subtitle: '在播放画面上滚动；切集时一次连续滚动只切换一集',
-                  options: {
-                    'default': '保持默认',
-                    for (final action in PlayerInputAction.values.where(
-                      (action) => action != PlayerInputAction.fullscreen,
-                    ))
-                      action.name: action.label,
-                  },
-                  value:
-                      (up ? bindings.wheelUp : bindings.wheelDown)?.name ??
-                      'default',
-                  onChanged: (action) => saveSetting(
-                    context,
-                    () => store.setPlaybackPreferences(
-                      store.playbackPreferences.copyWith(
-                        desktopBindings: store
-                            .playbackPreferences
-                            .desktopBindings
-                            .withWheel(
-                              up: up,
-                              action: PlayerInputAction.values
-                                  .asNameMap()[action],
-                            ),
-                      ),
-                    ),
-                  ),
+                  value: bindings.labels(action).isEmpty
+                      ? '未绑定'
+                      : bindings.labels(action).join('、'),
+                  onTap: () => _choose(context, action),
                 ),
             ],
           ),
@@ -136,94 +91,204 @@ class PlayerBindingsSettings extends StatelessWidget {
   );
 }
 
-class _KeyDialog extends StatefulWidget {
-  const _KeyDialog({required this.action, required this.bindings});
+class _InputDialog extends StatefulWidget {
+  const _InputDialog({required this.action, required this.bindings});
   final PlayerInputAction action;
   final DesktopPlayerBindings bindings;
+
   @override
-  State<_KeyDialog> createState() => _KeyDialogState();
+  State<_InputDialog> createState() => _InputDialogState();
 }
 
-class _KeyDialogState extends State<_KeyDialog> {
-  final _focus = FocusNode(debugLabel: 'playerBinding');
-  PlayerKeyBinding? _key;
+class _InputDialogState extends State<_InputDialog> {
+  final _focus = FocusNode(debugLabel: 'shortcutCapture');
+  late DesktopPlayerBindings _draft = widget.bindings;
+  late int _active = _initialSlot();
+  String? _detected;
   String? _error;
+  bool _changed = false;
+
+  int _initialSlot() {
+    final slots = widget.bindings.slots(widget.action);
+    return slots[0] == null
+        ? 0
+        : slots[1] == null
+        ? 1
+        : 0;
+  }
+
   @override
   void dispose() {
     _focus.dispose();
     super.dispose();
   }
 
-  void _reset() {
-    final conflict = widget.bindings.resetConflict(widget.action);
-    if (conflict != null) {
+  void _record(PlayerInputBinding input) {
+    if (!input.allowedFor(widget.action)) {
       setState(() {
-        _error = '默认按键已用于“${conflict.label}”，请先调整该操作或恢复全部默认';
+        _detected = input.label;
+        _error = '全屏仅支持按键或鼠标侧键，请重新录入';
       });
       return;
     }
-    Navigator.pop(context, (reset: true, key: null));
+    final conflict = _draft.conflict(input, widget.action, slot: _active);
+    setState(() {
+      _detected = input.label;
+      _error = conflict == null
+          ? null
+          : conflict == widget.action
+          ? '该功能另一键位已使用此输入'
+          : '已用于“${conflict.label}”，请先移除该功能的绑定或选择其他输入';
+      if (conflict == null) {
+        _draft = _draft.setSlot(widget.action, _active, input);
+        _changed = true;
+      }
+    });
   }
 
-  KeyEventResult _capture(FocusNode _, KeyEvent event) {
-    if (!_focus.hasPrimaryFocus || event is! KeyDownEvent) {
-      return KeyEventResult.ignored;
-    }
-    final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.tab) {
+  KeyEventResult _captureKey(FocusNode _, KeyEvent event) {
+    if (!_focus.hasPrimaryFocus) return KeyEventResult.ignored;
+    if (event is KeyRepeatEvent) return KeyEventResult.handled;
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.escape ||
+        event.logicalKey == LogicalKeyboardKey.tab) {
       return KeyEventResult.ignored;
     }
     final keyboard = HardwareKeyboard.instance;
     final binding = PlayerKeyBinding(
-      key,
+      event.logicalKey,
       control: keyboard.isControlPressed,
       alt: keyboard.isAltPressed,
       shift: keyboard.isShiftPressed,
       meta: keyboard.isMetaPressed,
     );
-    if (!binding.assignable) return KeyEventResult.handled;
-    final conflict = widget.bindings.conflict(binding, widget.action);
-    setState(() {
-      _key = binding;
-      _error = conflict == null
-          ? null
-          : '已用于“${conflict.label}”，请先调整该操作或选择其他按键';
-    });
+    if (binding.assignable) _record(PlayerInputBinding.key(binding));
     return KeyEventResult.handled;
+  }
+
+  void _captureWheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || event.scrollDelta.dy == 0) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      _focus.requestFocus();
+      _record(
+        PlayerInputBinding.pointer(
+          event.scrollDelta.dy < 0
+              ? PlayerPointerInput.wheelUp
+              : PlayerPointerInput.wheelDown,
+        ),
+      );
+    });
+  }
+
+  void _capturePointerDown(PointerDownEvent event) {
+    final input = PlayerPointerInput.fromButtons(event.buttons);
+    if (input == null) return;
+    PlayerPointerClaim.claim(event);
+    _focus.requestFocus();
+    _record(PlayerInputBinding.pointer(input));
+  }
+
+  void _selectSlot(int index) {
+    setState(() {
+      _active = index;
+      _error = null;
+      _detected = null;
+    });
+    _focus.requestFocus();
+  }
+
+  void _clearSlot(int index) {
+    setState(() {
+      _draft = _draft.setSlot(widget.action, index, null);
+      _active = index;
+      _error = null;
+      _detected = null;
+      _changed = true;
+    });
+    _focus.requestFocus();
+  }
+
+  void _reset() {
+    final conflict = _draft.resetConflict(widget.action);
+    if (conflict != null) {
+      setState(() {
+        _error = '默认输入已用于“${conflict.label}”，请先移除该功能的绑定';
+      });
+      return;
+    }
+    setState(() {
+      _draft = _draft.resetAction(widget.action);
+      _error = null;
+      _detected = null;
+      _changed = true;
+    });
+    _focus.requestFocus();
   }
 
   @override
   Widget build(BuildContext context) {
-    final modifiers = Platform.isMacOS
-        ? 'Ctrl、Option、Shift 或 Cmd'
-        : Platform.isLinux
-        ? 'Ctrl、Alt、Shift 或 Super'
-        : 'Ctrl、Alt、Shift 或 Win';
+    final slots = _draft.slots(widget.action);
+    final colors = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: Text('自定义${widget.action.label}'),
-      content: Focus(
-        focusNode: _focus,
-        autofocus: true,
-        onKeyEvent: _capture,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _focus.requestFocus,
+      title: Text('设置${widget.action.label}'),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('按下要使用的按键，可同时按住 $modifiers。'),
-              const SizedBox(height: 16),
-              Text(
-                _key?.label ?? '等待按键…',
-                style: Theme.of(context).textTheme.titleMedium,
+              const Text('选择键位后，在下方录入区域按键、滚动鼠标或按鼠标中键/侧键，支持组合键。'),
+              const SizedBox(height: 12),
+              Row(
+                spacing: 8,
+                children: [
+                  for (var i = 0; i < 2; i++)
+                    Expanded(
+                      child: _SlotCard(
+                        title: '键位 ${i + 1}',
+                        label: slots[i]?.label ?? '未绑定',
+                        selected: _active == i,
+                        onSelect: () => _selectSlot(i),
+                        onClear: slots[i] == null ? null : () => _clearSlot(i),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              KeyboardControls(
+                child: Focus(
+                  focusNode: _focus,
+                  autofocus: true,
+                  onKeyEvent: _captureKey,
+                  child: Listener(
+                    key: const ValueKey('shortcut-input-capture'),
+                    behavior: HitTestBehavior.opaque,
+                    onPointerSignal: _captureWheel,
+                    onPointerDown: _capturePointerDown,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _focus.requestFocus,
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: colors.outline),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          _detected == null
+                              ? '正在录入键位 ${_active + 1}：请按下按键、滚动鼠标或按鼠标侧键…'
+                              : '已检测（键位 ${_active + 1}）：$_detected',
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
               if (_error != null) ...[
                 const SizedBox(height: 12),
-                Text(
-                  _error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
+                Text(_error!, style: TextStyle(color: colors.error)),
               ],
             ],
           ),
@@ -232,20 +297,85 @@ class _KeyDialogState extends State<_KeyDialog> {
       actions: [
         TextButton(onPressed: _reset, child: const Text('恢复默认')),
         TextButton(
-          onPressed: () => Navigator.pop(context, (reset: false, key: null)),
-          child: const Text('不绑定'),
-        ),
-        TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('取消'),
         ),
         FilledButton(
-          onPressed: _key == null || _error != null
+          onPressed: !_changed || _error != null
               ? null
-              : () => Navigator.pop(context, (reset: false, key: _key)),
+              : () => Navigator.pop(context, _draft.slots(widget.action)),
           child: const Text('保存'),
         ),
       ],
+    );
+  }
+}
+
+class _SlotCard extends StatelessWidget {
+  const _SlotCard({
+    required this.title,
+    required this.label,
+    required this.selected,
+    required this.onSelect,
+    this.onClear,
+  });
+  final String title;
+  final String label;
+  final bool selected;
+  final VoidCallback onSelect;
+  final VoidCallback? onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Material(
+      color: selected ? colors.secondaryContainer : colors.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onSelect,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+          decoration: BoxDecoration(
+            border: Border.all(
+              color: selected ? colors.primary : colors.outlineVariant,
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 2,
+                  children: [
+                    Text(
+                      title,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ],
+                ),
+              ),
+              if (onClear != null)
+                IconButton(
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  tooltip: '清除',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onClear,
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

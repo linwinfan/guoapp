@@ -219,7 +219,13 @@ abstract class AppRepository {
   Future<void> controlDownloads(String command, {String id = ''}) async {}
   Future<DownloadConversion> beginConversion(String id) async =>
       throw AppFailure('当前环境不支持处理下载');
-  Future<void> finishConversion(String id, String result) async {}
+  Future<void> finishConversion(
+    String id,
+    String result, {
+    int durationMs = 0,
+  }) async {}
+  Future<int> cacheDownloadDanmaku(String id, {int durationMs = 0}) async =>
+      throw AppFailure('当前环境不支持缓存弹幕');
   Future<DownloadBatchResult> controlDownloadBatch(
     String command,
     List<String> ids,
@@ -388,7 +394,7 @@ class NativeRepository extends AppRepository {
     required int startMs,
     required int durationMs,
   }) async {
-    if (plan.local || plan.session.isEmpty || plan.danmakuId.isEmpty) {
+    if (plan.session.isEmpty || plan.danmakuId.isEmpty) {
       throw AppFailure('本集暂不支持弹幕');
     }
     return DanmakuPage.fromJson(
@@ -802,6 +808,7 @@ class NativeRepository extends AppRepository {
             'controlDownloads',
             'controlDownloadBatch',
             'beginConversion',
+            'cacheDownloadDanmaku',
             'storage',
             'downloadDirectory',
             'moveDownloads',
@@ -817,6 +824,8 @@ class NativeRepository extends AppRepository {
         Duration(
           seconds: action == 'moveDownloads' || action == 'deleteAllData'
               ? 620
+              : action == 'cacheDownloadDanmaku'
+              ? 130
               : action == 'danmaku'
               ? 15
               : action == 'preload'
@@ -1298,8 +1307,27 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<void> finishConversion(String id, String result) async {
-    await _call({'action': 'finishConversion', 'jobId': id, 'command': result});
+  Future<void> finishConversion(
+    String id,
+    String result, {
+    int durationMs = 0,
+  }) async {
+    await _call({
+      'action': 'finishConversion',
+      'jobId': id,
+      'command': result,
+      if (durationMs > 0) 'durationMs': durationMs,
+    });
+  }
+
+  @override
+  Future<int> cacheDownloadDanmaku(String id, {int durationMs = 0}) async {
+    final result = await _call({
+      'action': 'cacheDownloadDanmaku',
+      'jobId': id,
+      if (durationMs > 0) 'durationMs': durationMs,
+    });
+    return intValue(result['count']);
   }
 
   @override

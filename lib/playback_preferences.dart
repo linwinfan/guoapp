@@ -14,11 +14,12 @@ const danmakuColors = [
   0xFF8CF08C,
 ];
 
+enum AndroidPlayerEngine { exoplayer, mpv }
+
 enum TelevisionDecoder {
   optimized,
   hardware,
   software,
-  hardwareSwapUv,
   hardwareDirect,
 }
 
@@ -113,6 +114,7 @@ class PlaybackPreferences {
     this.danmakuMerge = DanmakuMerge.ten,
     this.danmakuWords = const [],
     this.preload = true,
+    this.androidEngine = AndroidPlayerEngine.exoplayer,
     this.televisionDecoder = TelevisionDecoder.optimized,
     this.preopen,
     this.doubleTapSeek = true,
@@ -150,6 +152,7 @@ class PlaybackPreferences {
       '${boostSpeed % 1 == 0 ? boostSpeed.toInt() : boostSpeed} 倍速';
   final List<String> danmakuWords;
   final bool preload;
+  final AndroidPlayerEngine androidEngine;
   final TelevisionDecoder televisionDecoder;
   final bool? preopen;
   final bool doubleTapSeek;
@@ -186,6 +189,7 @@ class PlaybackPreferences {
     double? boostSpeed,
     List<String>? danmakuWords,
     bool? preload,
+    AndroidPlayerEngine? androidEngine,
     TelevisionDecoder? televisionDecoder,
     bool? preopen,
     bool? doubleTapSeek,
@@ -219,6 +223,7 @@ class PlaybackPreferences {
     boostSpeed: boostSpeed ?? this.boostSpeed,
     danmakuWords: danmakuWords ?? this.danmakuWords,
     preload: preload ?? this.preload,
+    androidEngine: androidEngine ?? this.androidEngine,
     televisionDecoder: televisionDecoder ?? this.televisionDecoder,
     preopen: preopen ?? this.preopen,
     doubleTapSeek: doubleTapSeek ?? this.doubleTapSeek,
@@ -254,6 +259,8 @@ class PlaybackPreferences {
     'boostSpeed': boostSpeed,
     'danmakuWords': danmakuWords,
     'preload': preload,
+    if (androidEngine != AndroidPlayerEngine.exoplayer)
+      'androidEngine': androidEngine.name,
     'televisionDecoder': televisionDecoder.name,
     if (preopen != null) 'preopen': preopen,
     'doubleTapSeek': doubleTapSeek,
@@ -319,6 +326,9 @@ class PlaybackPreferences {
           DanmakuMerge.ten,
       danmakuWords: normalizeDanmakuWords(value['danmakuWords']),
       preload: preload,
+      androidEngine:
+          AndroidPlayerEngine.values.asNameMap()[value['androidEngine']] ??
+          AndroidPlayerEngine.exoplayer,
       televisionDecoder:
           TelevisionDecoder.values.asNameMap()[value['televisionDecoder']] ??
           TelevisionDecoder.optimized,

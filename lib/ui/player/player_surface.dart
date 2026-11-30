@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../../media_controls.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
@@ -42,8 +43,8 @@ class PlayerSurface extends StatefulWidget {
     required this.wide,
     required this.onFullscreen,
     required this.onWide,
-    required this.onVolume,
     this.onWheel,
+    this.onPointerDown,
     this.onMiniWindow,
     required this.onSurface,
     required this.onSay,
@@ -55,8 +56,8 @@ class PlayerSurface extends StatefulWidget {
   final bool wide;
   final VoidCallback onFullscreen;
   final VoidCallback onWide;
-  final ValueChanged<double> onVolume;
   final bool Function(PointerSignalEvent)? onWheel;
+  final bool Function(PointerDownEvent)? onPointerDown;
   final VoidCallback? onMiniWindow;
   final VoidCallback onSurface;
   final ValueChanged<String> onSay;
@@ -263,14 +264,13 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   }
 
   void _wheel(PointerSignalEvent event) {
-    if (!_overBar && _popup == null && (widget.onWheel?.call(event) ?? false)) {
-      return;
-    }
-    if (event is! PointerScrollEvent || event.scrollDelta.dy == 0) return;
-    GestureBinding.instance.pointerSignalResolver.register(
-      event,
-      (_) => widget.onVolume(event.scrollDelta.dy < 0 ? 5 : -5),
-    );
+    if (_overBar || _popup != null) return;
+    widget.onWheel?.call(event);
+  }
+
+  void _pointerDown(PointerDownEvent event) {
+    if (_overBar || _popup != null) return;
+    widget.onPointerDown?.call(event);
   }
 
   void _startStreak(int side) {
@@ -369,26 +369,32 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               style: _session.danmakuStyle,
             ),
             if (widget.touch)
-              SwipeControls(
-                session: _session,
-                enabled: widget.fullscreen && !locked,
-                levels: _session.store.playbackPreferences.swipeLevels,
-                episodes: _session.store.playbackPreferences.swipeEpisodes,
-                child: LayoutBuilder(
-                  builder: (context, constraints) => GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTapUp: locked
-                        ? null
-                        : (details) => _tapUp(details, constraints.maxWidth),
-                    onLongPressStart: locked ? null : (_) => _pressStart(),
-                    onLongPressEnd: locked ? null : (_) => _pressEnd(),
-                    onLongPressCancel: locked ? null : _pressEnd,
+              Listener(
+                behavior: HitTestBehavior.translucent,
+                onPointerSignal: _wheel,
+                onPointerDown: _pointerDown,
+                child: SwipeControls(
+                  session: _session,
+                  enabled: widget.fullscreen && !locked,
+                  levels: _session.store.playbackPreferences.swipeLevels,
+                  episodes: _session.store.playbackPreferences.swipeEpisodes,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapUp: locked
+                          ? null
+                          : (details) => _tapUp(details, constraints.maxWidth),
+                      onLongPressStart: locked ? null : (_) => _pressStart(),
+                      onLongPressEnd: locked ? null : (_) => _pressEnd(),
+                      onLongPressCancel: locked ? null : _pressEnd,
+                    ),
                   ),
                 ),
               )
             else
               Listener(
                 onPointerSignal: _wheel,
+                onPointerDown: _pointerDown,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () {
@@ -754,6 +760,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     final showFit = !_session.audio && fits(_iconSlot);
     final showMiniWindow = widget.onMiniWindow != null && fits(_iconSlot);
     final showSleep = fits(_iconSlot);
+    final showBackground = MediaControls.supported && fits(_iconSlot);
     final showCast = castSupported && fits(_iconSlot);
     return Row(
       children: [
@@ -826,6 +833,21 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               () => _open(_Popup.sleep),
               color: sleeping ? colors.primary : null,
             ),
+          ),
+        if (showBackground)
+          _icon(
+            _session.backgroundPlayback
+                ? Icons.headphones_rounded
+                : Icons.headphones_outlined,
+            _session.backgroundPlayback ? '关闭后台播放' : '开启后台播放',
+            () => unawaited(
+              _change(() async {
+                final next = !_session.backgroundPlayback;
+                await _session.setBackgroundPlayback(next);
+                widget.onSay(next ? '已开启后台播放' : '已关闭后台播放');
+              }),
+            ),
+            color: _session.backgroundPlayback ? colors.primary : null,
           ),
         if (showVolume)
           _popupTarget(
