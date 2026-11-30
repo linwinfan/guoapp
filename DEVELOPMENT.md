@@ -149,6 +149,25 @@ Windows 数据目录为 `%APPDATA%\<包名>`：`Runner.rc` 不设 CompanyName，
 
 关于页的重建版 GitHub、Telegram 交流群组和更新频道链接分别取环境变量 `PROJECT_URL`、`TELEGRAM_GROUP_URL`、`TELEGRAM_CHANNEL_URL`（CI 取同名仓库变量），由 `scripts/app_build.py` 作为 `--dart-define` 传给 Flutter；没设的链接在关于页不显示，直接 `flutter run` 时需自行加 `--dart-define`。`PROJECT_URL` 同时注入 Go 的 `nativeProjectURL`，既是发布页地址也是更新清单的来源，检查更新只接受 `{PROJECT_URL}/releases/` 开头的地址；没设时启动不提示更新，手动检查更新会提示无法从发布页检查更新。
 
+## 同步上游
+
+`scripts/sync_upstream.py` 一次跑完「拉上游 → 验证 → 出包 → 发布」，供本机定时任务每天调用，也可手工运行。上游是 `Xanerix/guoapp`（remote `upstream`，缺失时自动添加），发布目标取 remote `origin` 解析出的仓库。
+
+流程与停止条件：
+
+1. 工作区必须干净、`gh` 必须已登录，否则直接停止。
+2. `git merge-tree` 预演合并。有冲突时**只报告冲突文件、不合并、不发布**，退出码 2，等人工处理。
+3. 无冲突才 `git merge --no-ff` 合入上游原提交。随后 `dart analyze`、`flutter test`、`go vet`、`go test` 任一失败即 `git reset --hard` 回滚合并，不发布。
+4. 版本号按 `CLAUDE.md` 的规则处理：当前 `x.y.z+N` 已有 Release 时递增构建号并写 `CHANGELOG.md` 新节；尚未发布时沿用当前版本号覆盖重发。构建号必须小于 1000。
+5. 依次 `scripts/build_native.py --platform android`（带 `BUNDLED_MODULES=bundled-modules/hongguo`，确保内置红果）、清理中间产物、`flutter build apk --release --split-per-abi`，产物按 `guoapp-{version}-{abi}.apk` 收进 `dist/sync/`。
+6. `scripts/release_manifest.py` 生成 `guoapp-update.json`，逐个回读校验 MD5。
+7. 用 `apksigner` 比对新包与最近已发布 Release 的证书 SHA-256，不一致时停止（覆盖安装会失败）。
+8. 创建或 `--clobber` 更新 Release，成功后才 `git push origin HEAD:main` 和 tag；推送失败会打印需要手工补推的内容。
+
+`--dry-run` 只做到第 3 步为止并回滚，不构建不发布，用于确认「今天能不能自动发」。退出码：0 已发布或无需动作，1 前置条件或验证不满足，2 上游冲突需人工处理。
+
+内置红果模块在 `bundled-modules/hongguo/`，被 `.gitignore` 忽略，只存在于本机；目录丢失时脚本在第 4 步前停止。本机没有 `HONGGUO_DEPLOY_KEY`，补齐办法是装上上游官方 Release 的 APK，启动一次后从设备 `files/modules/hongguo/` 取出 `manifest.json` 与 `main.js` 放回该目录（模拟器上 `adb root` 后经 `/data/local/tmp` 中转），核对 MD5 与包内一致即可。
+
 ## 检查更新与使用统计
 
 接收端是 Cloudflare Worker `guoapp-update`（`worker/`，D1 数据库 `guoapp-stats`），地址在编译期由环境变量 `UPDATE_SERVER_URL` 经 `scripts/app_build.py` 注入 Go（CI 取仓库变量 `UPDATE_SERVER_URL`），没设时不使用更新服务器；变量可填逗号分隔的多个地址，Go 按顺序尝试，前一个连不上或返回错误时换下一个；CI 里先填国内可直连的中转服务器，再填 Worker。Go 核心（`native/core/app_update.go`）的 `checkUpdate` 请求 `GET /v1/latest`，只读不写；`reportUsage` 请求 `POST /v1/ping`，按北京时间日期和随机编号在 `pings` 表里每天记一行。两者分别由设置里的「启动时检查更新」和「匿名使用统计」控制。Worker 每小时从 GitHub 读取最新 Release 写入 `meta` 表。改 Worker 后在 `worker/` 下运行 `npx wrangler deploy`。

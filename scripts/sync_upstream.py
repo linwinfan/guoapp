@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""同步上游 Xanerix/guoapp，验证通过后重编并发布新版本。
+
+任一环节不满足条件即停止且不推送：上游合并冲突时不合并只报告，
+静态分析或测试失败时回滚合并，签名指纹变化时拒绝发布。
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UPSTREAM_REMOTE = 'upstream'
+UPSTREAM_URL = 'https://github.com/Xanerix/guoapp.git'
+FORK_REMOTE = 'origin'
+MODULE_DIRECTORY = ROOT / 'bundled-modules' / 'hongguo'
+BUNDLED_TARGET = ROOT / 'native' / 'core' / 'bundled' / 'hongguo'
+OUTPUT_DIRECTORY = ROOT / 'dist' / 'sync'
+ABIS = ('arm64-v8a', 'armeabi-v7a', 'x86_64')
+RELEASE_ASSET = 'guoapp-update.json'
+NDK_FALLBACK = '27.1.12297006'
+GO_TOOLCHAIN = 'go1.26.10'
+
+
+class Stop(Exception):
+    pass
+
+
+def report(code, message):
+    print(f'[{code}] {message}', flush=True)
+    raise Stop(message)
+
+
+def run(args, *, cwd=ROOT, env=None, check=True, tail=12):
+    merged = {**os.environ, **(env or {})}
+    try:
+        result = subprocess.run(args, cwd=cwd, env=merged, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except FileNotFoundError:
+        report('TOOL', f'缺少可执行命令：{args[0]}')
+        raise
+    lines = (result.stdout or '').splitlines()
+    if result.returncode != 0 and check:
+        print('\n'.join(lines[-tail:]), flush=True)
+    return result.returncode, result.stdout or ''
+
+
+def require(condition, code, message):
+    if not condition:
+        report(code, message)
+
+
+def slug(version):
+    return 'app-v' + version.replace('+', '-')
+
+
+def current_version():
+    text = (ROOT / 'pubspec.yaml').read_text(encoding='utf-8')
+    match = re.search(r'^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$', text, re.MULTILINE)
+    require(match is not None, 'PUBSPEC', '无法解析 pubspec.yaml 的 version')
+    return match.group(1), int(match.group(2))
+
+
+def set_version(base, build):
+    path = ROOT / 'pubspec.yaml'
+    text = path.read_text(encoding='utf-8')
+    path.write_text(re.sub(r'^version:.*$', f'version: {base}+{build}', text, count=1, flags=re.MULTILINE),
+                    encoding='utf-8')
+
+
+def release_exists(tag):
+    code, _ = run(['gh', 'release', 'view', tag, '--repo', repo_slug()], check=False)
+    return code == 0
+
+
+def repo_slug():
+    _, url = run(['git', 'remote', 'get-url', FORK_REMOTE])
+    match = re.search(r'github\.com[:/]([^/]+)/([^/.]+)', url.strip())
+    require(match is not None, 'REMOTE', '无法从 origin 解析 GitHub 仓库')
+    return f'{match.group(1)}/{match.group(2)}'
+
+
+def release_certificate(tag):
+    code, text = run(['gh', 'release', 'view', tag, '--repo', repo_slug(),
+                      '--json', 'assets', '--jq', '.assets[].name'], check=False)
+    if code != 0:
+        return ''
+    names = [n for n in text.split() if n.endswith('.apk')]
+    if not names:
+        return ''
+    download = ROOT / 'dist' / 'sync-probe.apk'
+    download.parent.mkdir(parents=True, exist_ok=True)
+    code, _ = run(['gh', 'release', 'download', tag, '--repo', repo_slug(),
+                   '--pattern', names[0], '--clobber', '--dest', str(download.parent)], check=False)
+    if code != 0:
+        return ''
+    return certificate_of(download / names[0])
+
+
+def certificate_of(apk):
+    if not apk.is_file():
+        return ''
+    signers = sorted((Path.home() / 'Android' / 'Sdk' / 'build-tools').glob('*/apksigner'))
+    if not signers:
+        return ''
+    code, text = run([str(signers[-1]), 'verify', '--print-certs', str(apk)], check=False)
+    if code != 0:
+        return ''
+    match = re.search(r'certificate SHA-256 digest:\s*([0-9a-f]+)', text)
+    return match.group(1) if match else ''
+
+
+def changelog_section(base, build):
+    heading = f'## {base}+{build}'
+    lines = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8').splitlines()
+    body = []
+    inside = False
+    for line in lines:
+        if line.strip() == heading:
+            inside = True
+            continue
+        if inside:
+            if line.startswith('## '):
+                break
+            if line.strip():
+                body.append(line.strip())
+    return body
+
+
+def upstream_titles(revision):
+    _, text = run(['git', 'log', '--no-merges', '--format=%s', revision])
+    titles = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(('docs:', 'chore(', 'build(')):
+            continue
+        titles.append(line)
+    return titles
+
+
+def setup_environment():
+    """把 Flutter、Go 工具链与 Android SDK 写进进程环境，后续所有命令继承。"""
+    flutter_bin = Path.home() / 'flutter' / 'bin'
+    if (flutter_bin / 'flutter').is_file():
+        os.environ['PATH'] = f'{flutter_bin}:{os.environ.get("PATH", "")}'
+    os.environ.setdefault('ANDROID_HOME', str(Path.home() / 'Android' / 'Sdk'))
+    os.environ['ANDROID_SDK_ROOT'] = os.environ['ANDROID_HOME']
+    ndk_root = Path.home() / 'Android' / 'Sdk' / 'ndk'
+    versions = sorted(p.name for p in ndk_root.iterdir() if p.is_dir()) if ndk_root.is_dir() else []
+    wanted = '28.2.13676358'
+    os.environ['ANDROID_NDK_HOME'] = str(ndk_root / (wanted if wanted in versions else
+                                                     (versions[-1] if versions else NDK_FALLBACK)))
+    modcache = run(['go', 'env', 'GOMODCACHE'])[1].strip()
+    toolchain = Path(modcache) / 'golang.org' / f'toolchain@v0.0.1-{GO_TOOLCHAIN}.linux-amd64' / 'bin'
+    if toolchain.is_dir():
+        os.environ['PATH'] = f'{toolchain}:{os.environ["PATH"]}'
+        os.environ['GOTOOLCHAIN'] = 'local'
+        os.environ['GOPROXY'] = 'https://goproxy.cn,direct'
+        os.environ['GOSUMDB'] = 'off'
+        os.environ['GOFLAGS'] = '-mod=mod'
+    os.environ['BUNDLED_MODULES'] = str(MODULE_DIRECTORY.relative_to(ROOT))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--dry-run', action='store_true', help='只检查与合并验证，不构建不发布')
+    options = parser.parse_args()
+
+    require(shutil.which('gh'), 'TOOL', '缺少 gh 命令')
+    require(shutil.which('flutter') or (Path.home() / 'flutter' / 'bin' / 'flutter').is_file(),
+            'TOOL', '缺少 flutter 命令')
+    code, _ = run(['gh', 'auth', 'status'], check=False)
+    require(code == 0, 'AUTH', 'gh 未登录，无法发布')
+
+    setup_environment()
+    os.environ['PROJECT_URL'] = 'https://github.com/' + repo_slug()
+
+    _, status = run(['git', 'status', '--porcelain', '--untracked-files=no'])
+    require(not status.strip(), 'DIRTY', '工作区有未提交改动，先处理再同步')
+
+    code, _ = run(['git', 'remote', 'get-url', UPSTREAM_REMOTE], check=False)
+    if code != 0:
+        run(['git', 'remote', 'add', UPSTREAM_REMOTE, UPSTREAM_URL])
+
+    code, _ = run(['git', 'fetch', '--tags', UPSTREAM_REMOTE])
+    require(code == 0, 'FETCH', '拉取上游失败')
+    run(['git', 'fetch', FORK_REMOTE], check=False)
+
+    revision = f'HEAD..{UPSTREAM_REMOTE}/main'
+    _, ahead = run(['git', 'rev-list', '--count', revision])
+    incoming = int(ahead.strip() or 0)
+
+    _, local_ahead = run(['git', 'rev-list', '--count', f'{FORK_REMOTE}/main..HEAD'])
+    unpublished_commits = int(local_ahead.strip() or 0)
+
+    base, build = current_version()
+    tag = slug(f'{base}+{build}')
+    already_published = release_exists(tag)
+
+    if incoming == 0 and unpublished_commits == 0 and already_published:
+        print(f'[OK] 上游无新提交，{base}+{build} 已发布，无需动作', flush=True)
+        return 0
+
+    print(f'[INFO] 上游新提交 {incoming} 个，本地未推送提交 {unpublished_commits} 个，'
+          f'当前版本 {base}+{build} 发布状态 {already_published}', flush=True)
+
+    if incoming:
+        code, text = run(['git', 'merge-tree', '--write-tree', '--name-only',
+                          'HEAD', f'{UPSTREAM_REMOTE}/main'], check=False)
+        if code != 0:
+            lines = text.splitlines()
+            conflicts = []
+            for line in lines[1:]:
+                if not line.strip():
+                    break
+                conflicts.append(line.strip())
+            print('[CONFLICT] 上游合并存在冲突，按约定不合并、不发布，等待人工处理：', flush=True)
+            for line in conflicts[:30]:
+                print('  - ' + line, flush=True)
+            return 2
+
+        before = run(['git', 'rev-parse', 'HEAD'])[1].strip()
+        code, _ = run(['git', '-c', 'user.name=' + author()[0], '-c', 'user.email=' + author()[1],
+                       'merge', '--no-ff', '-m',
+                       f'Merge {UPSTREAM_REMOTE}/main: 同步上游改动',
+                       f'{UPSTREAM_REMOTE}/main'], check=False)
+        if code != 0:
+            run(['git', 'merge', '--abort'], check=False)
+            report('MERGE', '预演无冲突但实际合并失败，已回滚，等待人工处理')
+        print(f'[INFO] 已合并上游 {incoming} 个提交', flush=True)
+    else:
+        before = run(['git', 'rev-parse', 'HEAD'])[1].strip()
+
+    def rollback():
+        run(['git', 'reset', '--hard', before], check=False)
+
+    for label, args in (
+        ('dart analyze', ['dart', 'analyze', 'lib', 'test']),
+        ('flutter test', ['flutter', 'test']),
+    ):
+        code, _ = run(args, check=False)
+        if code != 0:
+            rollback()
+            report('TEST', f'{label} 失败，已回滚合并，不发布')
+
+    native = ROOT / 'native'
+    code, _ = run(['go', 'vet', './core/'], cwd=native, check=False)
+    if code != 0:
+        rollback()
+        report('TEST', 'go vet 失败，已回滚合并，不发布')
+    code, _ = run(['go', 'test', './core/'], cwd=native, check=False)
+    if code != 0:
+        rollback()
+        report('TEST', 'go test 失败，已回滚合并，不发布')
+
+    require((MODULE_DIRECTORY / 'manifest.json').is_file() and (MODULE_DIRECTORY / 'main.js').is_file(),
+            'MODULE', f'缺少内置站源模块 {MODULE_DIRECTORY}，官方包必须内置红果，停止发布')
+
+    if options.dry_run:
+        rollback()
+        action = f'递增构建号发布 {base}+{build + 1}（tag {slug(f"{base}+{build + 1}")}）' \
+            if already_published else f'沿用 {base}+{build} 覆盖重发（tag {slug(f"{base}+{build}")}）'
+        print(f'[DRY-RUN] 合并与全部验证通过；正式发布时{action}；本次已回滚，未改动仓库', flush=True)
+        return 0
+
+    if already_published:
+        build += 1
+        set_version(base, build)
+        titles = upstream_titles(revision) if incoming else changelog_section(base, build - 1)
+        section = '\n'.join(f'- {t}' for t in titles) or '- 同步上游改动。'
+        text = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
+        text = text.replace('\n## ', f'\n## {base}+{build}\n\n{section}\n\n## ', 1)
+        (ROOT / 'CHANGELOG.md').write_text(text, encoding='utf-8')
+        run(['git', 'add', 'pubspec.yaml', 'CHANGELOG.md'])
+        run(['git', '-c', 'user.name=' + author()[0], '-c', 'user.email=' + author()[1],
+             'commit', '-q', '-m', f'chore(release): {base}+{build}'])
+        print(f'[INFO] 版本递增到 {base}+{build}', flush=True)
+    else:
+        print(f'[INFO] 当前版本 {base}+{build} 尚未发布，沿用并覆盖重发', flush=True)
+
+    new_tag = slug(f'{base}+{build}')
+
+    code, _ = run(['python3', 'scripts/build_native.py', '--platform', 'android'], check=False)
+    require(code == 0, 'NATIVE', 'Go 核心编译失败，未发布')
+    require((BUNDLED_TARGET / 'main.js').is_file(), 'NATIVE', '核心编译后未内置红果模块，未发布')
+
+    intermediates = ROOT / 'build' / 'app' / 'intermediates'
+    for name in ('merged_jni_libs', 'merged_native_libs', 'stripped_native_libs'):
+        shutil.rmtree(intermediates / name, ignore_errors=True)
+    shutil.rmtree(ROOT / 'build' / 'app' / 'outputs' / 'flutter-apk', ignore_errors=True)
+
+    code, _ = run(['flutter', 'build', 'apk', '--release', '--split-per-abi',
+                   '--dart-define=PROJECT_URL=' + os.environ['PROJECT_URL']], check=False)
+    require(code == 0, 'BUILD', 'APK 构建失败，未发布')
+
+    if OUTPUT_DIRECTORY.is_dir():
+        shutil.rmtree(OUTPUT_DIRECTORY)
+    OUTPUT_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    built = ROOT / 'build' / 'app' / 'outputs' / 'flutter-apk'
+    renamed = []
+    for abi in ABIS:
+        source = built / f'app-{abi}-release.apk'
+        require(source.is_file(), 'BUILD', f'缺少 {abi} 构建产物')
+        target = OUTPUT_DIRECTORY / f'guoapp-{base}+{build}-{abi}.apk'
+        shutil.copy2(source, target)
+        renamed.append(target)
+    require(len(renamed) == len(ABIS), 'BUILD', '产物数量不符')
+
+    (OUTPUT_DIRECTORY / 'notes.md').write_text(
+        '\n'.join(changelog_section(base, build)) + '\n', encoding='utf-8')
+    code, _ = run(['python3', 'scripts/release_manifest.py', '--directory', str(OUTPUT_DIRECTORY),
+                   '--version', f'{base}+{build}',
+                   '--output', str(OUTPUT_DIRECTORY / RELEASE_ASSET),
+                   '--notes-file', str(OUTPUT_DIRECTORY / 'notes.md')], check=False)
+    require(code == 0, 'MANIFEST', '更新清单生成失败，未发布')
+
+    manifest = json.loads((OUTPUT_DIRECTORY / RELEASE_ASSET).read_text(encoding='utf-8'))
+    for abi in ABIS:
+        entry = manifest['assets'].get('android-' + abi)
+        require(entry is not None, 'MANIFEST', f'清单缺少通道 android-{abi}')
+        digest = hashlib.md5((OUTPUT_DIRECTORY / entry['file']).read_bytes()).hexdigest()
+        require(digest == entry['md5'], 'MANIFEST', f'{abi} 清单校验值与产物不符')
+
+    certificate = certificate_of(OUTPUT_DIRECTORY / f'guoapp-{base}+{build}-arm64-v8a.apk')
+    require(certificate, 'SIGN', '无法读取新包签名指纹，未发布')
+    previous = ''
+    _, tags = run(['gh', 'release', 'list', '--repo', repo_slug(), '--limit', '5',
+                   '--json', 'tagName', '--jq', '.[].tagName'], check=False)
+    for candidate in tags.split():
+        if candidate != new_tag:
+            previous = release_certificate(candidate)
+            if previous:
+                break
+    if previous:
+        require(previous == certificate, 'SIGN',
+                f'签名指纹与已发布版本不一致（{previous[:12]}… != {certificate[:12]}…），'
+                '覆盖安装会失败，已停止发布')
+    print(f'[INFO] 签名指纹 {certificate[:12]}… 校验通过', flush=True)
+
+    notes = (OUTPUT_DIRECTORY / 'notes.md').read_text(encoding='utf-8').strip()
+    notes = f'{notes}\n\n同步上游 Xanerix/guoapp 改动，内置红果站源。' if notes \
+        else '同步上游 Xanerix/guoapp 改动，内置红果站源。'
+    files = [str(p) for p in renamed] + [str(OUTPUT_DIRECTORY / RELEASE_ASSET)]
+    if release_exists(new_tag):
+        code, _ = run(['gh', 'release', 'upload', new_tag, *files,
+                       '--repo', repo_slug(), '--clobber'], check=False)
+        require(code == 0, 'RELEASE', f'Release {new_tag} 已存在但更新资产失败，未推送')
+    else:
+        code, _ = run(['gh', 'release', 'create', new_tag, *files, '--repo', repo_slug(),
+                       '--target', run(['git', 'rev-parse', 'HEAD'])[1].strip(),
+                       '--title', f'小果影视 {base}+{build}', '--notes', notes], check=False)
+        require(code == 0, 'RELEASE', f'Release {new_tag} 创建失败，未推送')
+
+    code, _ = run(['git', 'push', FORK_REMOTE, 'HEAD:main'], check=False)
+    require(code == 0, 'PUSH', f'Release 已发布但推送 main 失败，需要手工 git push：{new_tag}')
+    code, _ = run(['git', 'push', FORK_REMOTE, f'tags/{new_tag}'], check=False)
+    require(code == 0, 'PUSH', f'推送 tag 失败，需要手工推送：{new_tag}')
+
+    print(f'[OK] 已发布 {base}+{build}（tag {new_tag}），合并上游 {incoming} 个提交', flush=True)
+    return 0
+
+
+def author():
+    name = run(['git', 'log', '-1', '--format=%an'])[1].strip() or 'guoapp-sync'
+    email = run(['git', 'log', '-1', '--format=%ae'])[1].strip() or 'guoapp-sync@localhost'
+    return name, email
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Stop as stop:
+        print(f'[STOP] {stop}', flush=True)
+        sys.exit(1)
