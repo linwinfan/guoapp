@@ -36,6 +36,9 @@ class AppBuild:
         update_server = os.environ.get('UPDATE_SERVER_URL', '').strip()
         if update_server:
             flags += ' -X duanjuapp/native/core.nativeUpdateServer=' + update_server
+        update_mirrors = os.environ.get('UPDATE_MIRRORS', '').strip()
+        if update_mirrors:
+            flags += ' -X duanjuapp/native/core.nativeUpdateMirrors=' + update_mirrors
         module_update_server = os.environ.get('MODULE_UPDATE_URL', '').strip()
         if module_update_server:
             flags += ' -X duanjuapp/native/core.nativeModuleUpdateServer=' + module_update_server

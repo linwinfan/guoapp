@@ -314,6 +314,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - *setup-python
       - uses: actions/download-artifact@v4
         with:
           path: release
@@ -356,6 +357,8 @@ jobs:
             found { started = 1; print }
           ' CHANGELOG.md)"
           printf '%s' "$changes" > changes.md
+          python scripts/release_manifest.py --directory release --version "$VERSION" \
+            --output release/guoapp-update.json --notes-file changes.md
           if [ -n "$changes" ]; then
             { printf '更新内容：\n\n%s\n\n' "$changes"; cat notes.md; } > notes.tmp
             mv notes.tmp notes.md

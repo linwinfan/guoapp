@@ -9,6 +9,7 @@ import '../core_bridge.dart';
 import '../local_store.dart';
 import 'app_scope.dart';
 import 'modules/module_update_prompt.dart';
+import 'update_download.dart';
 import 'widgets/focus_ring.dart';
 
 var _backgroundStarted = false;
@@ -71,7 +72,7 @@ Future<void> _checkAppUpdateAtStartup(
     case _UpdateChoice.skip:
       await store.setIgnoredUpdate(update.version);
     case _UpdateChoice.download:
-      if (context.mounted) await _openRelease(context, update.url);
+      if (context.mounted) await _applyUpdate(context, update);
     case _UpdateChoice.dismiss || null:
       return;
   }
@@ -109,8 +110,14 @@ Future<void> checkUpdateManually(BuildContext context) async {
   if (!context.mounted) return;
   final choice = await _askUpdate(context, current, update, manual: true);
   if (choice == _UpdateChoice.download && context.mounted) {
-    await _openRelease(context, update.url);
+    await _applyUpdate(context, update);
   }
+}
+
+Future<void> _applyUpdate(BuildContext context, AppUpdate update) async {
+  final repository = AppScope.of(context).repository;
+  if (await runInAppUpdate(context, repository, update)) return;
+  if (context.mounted) await _openRelease(context, update.url);
 }
 
 Future<_UpdateChoice?> _askUpdate(
@@ -123,8 +130,22 @@ Future<_UpdateChoice?> _askUpdate(
     context: context,
     builder: (dialogContext) => AlertDialog(
       title: Text('发现新版本 ${update.version}'),
-      content: Text(
-        manual ? '当前版本 $current。' : '当前版本 $current。选「不再提醒」后可在设置 › 关于中重新打开检查更新。',
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              manual
+                  ? '当前版本 $current。'
+                  : '当前版本 $current。选「不再提醒」后可在设置 › 关于中重新打开检查更新。',
+            ),
+            if (update.notes.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(update.notes),
+            ],
+          ],
+        ),
       ),
       actions: [
         for (final (choice, label) in [

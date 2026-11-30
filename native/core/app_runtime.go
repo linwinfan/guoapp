@@ -93,6 +93,7 @@ type nativeInput struct {
 	Force           bool                    `json:"force"`
 	Bundled         bool                    `json:"bundled"`
 	Version         string                  `json:"version"`
+	Channel         string                  `json:"channel"`
 	Since           string                  `json:"since"`
 	Account         json.RawMessage         `json:"account"`
 	Device          string                  `json:"device"`
@@ -274,6 +275,7 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 			return nil
 		}}
 	engine := &nativeEngine{downloader: d, directory: directory, cacheDirectory: cache, defaultDownloads: nativeDefaultDownloads(directory), catalogs: map[string][]LibraryDrama{}, catalogStates: map[string]nativeCatalogState{}}
+	nativeUpdateStateValue.bind(directory)
 	if filepath.IsAbs(downloads) {
 		engine.defaultDownloads = filepath.Clean(downloads)
 	}
@@ -498,6 +500,12 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.nativeCast(ctx, input)
 	case "checkUpdate":
 		return engine.checkUpdate(ctx, input.Version)
+	case "downloadUpdate":
+		return true, engine.startUpdateDownload(input)
+	case "updateProgress":
+		return engine.updateProgress(), nil
+	case "cancelUpdate":
+		return true, engine.cancelUpdate()
 	case "reportUsage":
 		return true, engine.reportUsage(ctx, input.Version)
 	default:

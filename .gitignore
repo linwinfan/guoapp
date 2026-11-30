@@ -15,6 +15,7 @@ ios/DuanjuCore/*.xcframework/
 .wrangler/
 *.test
 *.out
+*.apk
 
 windows/flutter/generated_plugin_registrant.*
 windows/flutter/generated_plugins.cmake

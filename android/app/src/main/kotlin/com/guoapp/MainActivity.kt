@@ -78,6 +78,8 @@ class MainActivity : FlutterActivity() {
     private var headroomReadAt = 0L
     private var thermalHeadroom: Double? = null
     private var deviceChannel: MethodChannel? = null
+    private var updateChannel: MethodChannel? = null
+    private var updateBridge: UpdateBridge? = null
     private var televisionMode = false
     private var orientationListener: OrientationEventListener? = null
     private var orientationMode = "auto"
@@ -559,6 +561,18 @@ class MainActivity : FlutterActivity() {
                         }
                         else -> result.notImplemented()
                     }
+                }
+            }
+        updateBridge = UpdateBridge(this)
+        updateChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duanju/update")
+            .also { channel ->
+                val bridge = updateBridge!!
+                channel.setMethodCallHandler { call, result ->
+                    bridge.onMethodCall(
+                        call.method,
+                        call.arguments as? Map<String, Any?> ?: emptyMap(),
+                        result
+                    )
                 }
             }
     }

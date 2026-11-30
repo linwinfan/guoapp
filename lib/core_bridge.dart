@@ -249,6 +249,12 @@ abstract class AppRepository {
     int quality = 0,
   }) => resolve(drama, episode, quality: quality);
   Future<AppUpdate?> checkUpdate(String version) async => null;
+  Future<void> startUpdateDownload(
+    String version,
+    String directory,
+  ) async => throw AppFailure('当前安装包不支持应用内更新');
+  Future<UpdateProgress> updateProgress() async => const UpdateProgress();
+  Future<void> cancelUpdate() async {}
   Future<void> reportUsage(String version) async {}
   Future<bool> sourceDevices(String source, {bool register = false}) async =>
       true;
@@ -652,8 +658,29 @@ class NativeRepository extends AppRepository {
         ? AppUpdate(
             version: result['version'] as String,
             url: result['url'] as String,
+            notes: result['notes'] as String? ?? '',
+            updatable: result['updatable'] == true,
           )
         : null;
+  }
+
+  @override
+  Future<void> startUpdateDownload(String version, String directory) async {
+    await _call({
+      'action': 'downloadUpdate',
+      'version': version,
+      'directory': directory,
+    });
+  }
+
+  @override
+  Future<UpdateProgress> updateProgress() async => UpdateProgress.from(
+    await _call({'action': 'updateProgress'}),
+  );
+
+  @override
+  Future<void> cancelUpdate() async {
+    await _call({'action': 'cancelUpdate'});
   }
 
   @override

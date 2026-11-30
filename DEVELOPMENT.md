@@ -12,6 +12,8 @@ Flutter `3.47.9`、Dart `3.12+`、Go `1.24.1+`、Python `3.10+`。
 
 构建脚本对子进程默认设置 `GOPROXY=https://goproxy.cn,direct`、`GOSUMDB=off`，同名环境变量可覆盖。
 
+本机首次构建 Android 有三处会被网络卡住，CI 因为能直连所以不显现。其一，`android/gradle/gradle-daemon-jvm.properties` 把 Gradle 9.3.1 的守护进程 JVM 固定为 JetBrains Runtime 25（`toolchainVendor=JETBRAINS`、`toolchainVersion=25`），本机没有时 Gradle 会从 foojay 下载，下载超时报 `Unable to download toolchain`；解决办法是自行装一份 JBR SDK 25，在 `~/.gradle/gradle.properties`（不入库）里写 `org.gradle.java.installations.paths=<JBR 目录>`，需要禁止再联网下载时加 `org.gradle.java.installations.auto-download=false`。CI 的 `setup-java` 只决定 Gradle 自身运行版本，不替代这条要求。其二，`media_kit_libs_android_video` 在 Gradle 配置阶段用 `new URL(...).openStream()` 直连 GitHub 下载 libmpv jar，不读 `http_proxy`，超时报「连接超时」；可先按 `build/media_kit_libs_android_video/v1.1.7/default-<abi>.jar` 放好文件，MD5 对上就跳过下载。其三，`build_native.py` 取 NDK 的路径默认 `ndk/28.2.13676358`，装了别的版本时用 `ANDROID_NDK_HOME` 指过去。
+
 ## 调试运行
 
 本仓库不含任何站源代码。站源是运行时加载的 JS 模块，调试时把模块文件夹放进数据目录的 `modules` 下（见[站源模块](#站源模块)）；仓库里的 `native/module_example/jsexample` 是只返回假数据的示例模块，不访问网络、不能播放，用来调试界面。
@@ -145,11 +147,17 @@ Android 签名只用仓库 Secrets：`SIGNING_KEYSTORE_BASE64`、`SIGNING_KEYSTO
 
 Windows 数据目录为 `%APPDATA%\<包名>`：`Runner.rc` 不设 CompanyName，ProductName 为包名，`path_provider` 据此拼出应用支持目录。删除不影响使用的缓存（`covers-v1/`、`catalogs.json`、`rankings.json`）放在 `getApplicationCacheDirectory()` 给出的目录，Windows 为 `%LOCALAPPDATA%\<包名>`，便携版为 `userdata\cache`；初始化时由 `moveLegacyNativeCache` 把数据目录里的旧缓存搬过去，新增缓存文件要写进 `cacheDirectory` 并加到这份清单。站源的 `CatalogState`（红果设备、辅助设备和列表游标）不算缓存，存在数据目录的 `provider-states.json`，旧版写在 `catalogs.json` 里的会在首次启动时迁出。旧版数据在 `%APPDATA%\真果鉴\真果鉴`，`lib/windows_data_migration.dart` 在启动最早阶段检查：新目录为空且旧目录存在时整个改名移入；新目录已有内容或移动失败都不处理，失败写入日志。Android TV 横幅 `tv_banner.png` 只有图标不带文字，改名不用重新生成。
 
-关于页的重建版 GitHub、Telegram 交流群组和更新频道链接分别取环境变量 `PROJECT_URL`、`TELEGRAM_GROUP_URL`、`TELEGRAM_CHANNEL_URL`（CI 取同名仓库变量），由 `scripts/app_build.py` 作为 `--dart-define` 传给 Flutter；没设的链接在关于页不显示，直接 `flutter run` 时需自行加 `--dart-define`。`PROJECT_URL` 同时注入 Go 的 `nativeProjectURL`，检查更新只接受 `{PROJECT_URL}/releases/` 开头的发布页，没设时启动不提示更新，手动检查更新会提示没有配置。
+关于页的重建版 GitHub、Telegram 交流群组和更新频道链接分别取环境变量 `PROJECT_URL`、`TELEGRAM_GROUP_URL`、`TELEGRAM_CHANNEL_URL`（CI 取同名仓库变量），由 `scripts/app_build.py` 作为 `--dart-define` 传给 Flutter；没设的链接在关于页不显示，直接 `flutter run` 时需自行加 `--dart-define`。`PROJECT_URL` 同时注入 Go 的 `nativeProjectURL`，既是发布页地址也是更新清单的来源，检查更新只接受 `{PROJECT_URL}/releases/` 开头的地址；没设时启动不提示更新，手动检查更新会提示无法从发布页检查更新。
 
 ## 检查更新与使用统计
 
-接收端是 Cloudflare Worker `guoapp-update`（`worker/`，D1 数据库 `guoapp-stats`），地址在编译期由环境变量 `UPDATE_SERVER_URL` 经 `scripts/app_build.py` 注入 Go（CI 取仓库变量 `UPDATE_SERVER_URL`），没设时检查更新和使用统计都不发请求，fork 和本地构建默认不会连到这里。变量可填逗号分隔的多个地址，Go 按顺序尝试，前一个连不上或返回错误时换下一个；CI 里先填国内可直连的中转服务器，再填 Worker。Go 核心（`native/core/app_update.go`）的 `checkUpdate` 请求 `GET /v1/latest`，只读不写；`reportUsage` 请求 `POST /v1/ping`，按北京时间日期和随机编号在 `pings` 表里每天记一行。两者分别由设置里的「启动时检查更新」和「匿名使用统计」控制。各平台点「更新」都只打开发布页，应用内不下载安装包。Worker 每小时从 GitHub 读取最新 Release 写入 `meta` 表。改 Worker 后在 `worker/` 下运行 `npx wrangler deploy`。
+接收端是 Cloudflare Worker `guoapp-update`（`worker/`，D1 数据库 `guoapp-stats`），地址在编译期由环境变量 `UPDATE_SERVER_URL` 经 `scripts/app_build.py` 注入 Go（CI 取仓库变量 `UPDATE_SERVER_URL`），没设时不使用更新服务器；变量可填逗号分隔的多个地址，Go 按顺序尝试，前一个连不上或返回错误时换下一个；CI 里先填国内可直连的中转服务器，再填 Worker。Go 核心（`native/core/app_update.go`）的 `checkUpdate` 请求 `GET /v1/latest`，只读不写；`reportUsage` 请求 `POST /v1/ping`，按北京时间日期和随机编号在 `pings` 表里每天记一行。两者分别由设置里的「启动时检查更新」和「匿名使用统计」控制。Worker 每小时从 GitHub 读取最新 Release 写入 `meta` 表。改 Worker 后在 `worker/` 下运行 `npx wrangler deploy`。
+
+更新服务器没配置、全部连不上或返回无效版本号时，`checkUpdate` 回退到发布页清单（`native/core/app_update_release.go`），因此只设 `PROJECT_URL` 的 fork 和本地构建也能检查更新。清单是 Release 资产里的固定文件 `guoapp-update.json`，由 `scripts/release_manifest.py` 在发布时生成并随 Release 上传，内容为 `format`、`version`、`channel`、`notes` 和按更新通道分组的 `assets`（`file`、`md5`、`size`）。Go 读取 `{PROJECT_URL}/releases/latest/download/guoapp-update.json`，`format` 不是 1 视为不支持；版本号仍按 `x.y.z+N` 的构建号比较，构建号不大于当前版本时不提示。比较前两边都按 `baseBuildNumber` 取 `% 1000`（拆分架构的 APK 构建号带 1/2/4 架构前缀，上报版本要先归一），因此**构建号必须小于 1000**：超过后归一会把不同写法折叠成同一个数，清单与本机口径不一致时会反复提示更新自己。
+
+GitHub 直连不通时走内置加速镜像（`nativeUpdateDefaultMirrors`，7 个 GitHub 代理前缀，按实测响应速度排序）。取清单和下载更新包时都按「直连 → 上次成功的镜像 → 内置池」逐个尝试，某个地址成功后把它的镜像前缀记在数据目录的 `update-mirror` 文件里，下次优先使用。环境变量 `UPDATE_MIRRORS` 经 `scripts/app_build.py` 注入 Go 的 `nativeUpdateMirrors`，填逗号分隔的前缀会追加在内置池之后；填 `off` 则完全禁用镜像只走直连。前缀只接受不带账号的 https，形如 `https://gh-proxy.com/`。清单和更新包的下载地址都必须落在 `{PROJECT_URL}/releases/download/` 内，否则忽略，镜像前缀只允许拼在本项目地址前面。内置池是第三方服务，随时可能失效，失效时靠顺序回退兜底；换镜像前先用真实 Release 资产测吞吐，只代理 raw 不代理 releases 的镜像不能用。下载写 `<目标文件>.part` 临时文件，边下边算 MD5，校验或大小不符、传输中断、用户取消都会删掉临时文件，全部成功才改名替换并清掉同目录里的旧更新包。传输停滞超过 90 秒由看门狗主动断开（Go 的 `http.Client` 没有响应体空闲超时，只靠整体超时会让挂起的连接一直占着下载），断开后自动换下一个镜像重试。
+
+Android 上清单里有当前设备的更新包时，点「更新」在应用内下载：Go 按 `runtime.GOOS`/`GOARCH` 选定通道（`android-arm64-v8a`、`android-armeabi-v7a`、`android-x86_64`），下载到 `getExternalStorageDirectory()/updates`，边下边算 MD5，与清单不符时丢弃并换下一个镜像，全部失败才报错；下载目录里已有同名且校验通过的文件时直接复用不重新下载。下载状态由 `updateProgress` 轮询读取（`active`、`received`、`total`、`mirror`、`error`），`cancelUpdate` 取消。校验通过后经 `duanju/update` 通道用 `FileProvider`（authority `${applicationId}.update`，路径 `res/xml/update_paths.xml`）交给系统安装器，因此需要 `REQUEST_INSTALL_PACKAGES` 权限，未授予时先引导用户到系统设置开启。桌面端和 iOS 仍在应用内不安装，点「更新」打开发布页。
 
 在 `worker/` 下查询（`--remote` 查线上库）：
 
