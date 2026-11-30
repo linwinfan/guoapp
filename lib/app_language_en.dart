@@ -1301,4 +1301,28 @@ const englishTexts = <String, String>{
       'Episode {0} has a different video format from the others and can\'t be merged losslessly. Select episodes with the same format, or delete and re-download them.',
   '第 {0} 集的音轨有无状态和其余集不同，无法无损合并。请分开选择格式相同的集，或删除后重新下载这些集。':
       'Episode {0} differs from the others in whether it has an audio track and can\'t be merged losslessly. Select episodes with the same format, or delete and re-download them.',
+  '尚未获得安装权限，请在系统设置中允许后重试':
+      'Install permission has not been granted yet. Allow it in system settings and try again',
+  '更新目录不可用': 'The update directory is unavailable',
+  '更新状态读取失败，请稍后再试': 'Unable to read the update status. Please try again later',
+  '未能取得应用存储目录': 'Unable to access the app storage directory',
+  '下载失败：{0}': 'Download failed: {0}',
+  '下载失败，请稍后再试': 'Download failed. Please try again later',
+  '无法打开系统安装器': 'Unable to open the system installer',
+  '需要安装权限': 'Install permission required',
+  '应用内更新需要允许安装未知应用，是否现在前往系统设置开启？':
+      'In-app updates require permission to install unknown apps. Open system settings now?',
+  '权限开启了吗': 'Is the permission enabled?',
+  '在系统设置中允许后，点「已开启」继续下载更新。':
+      'After allowing it in system settings, tap "Enabled" to keep downloading the update.',
+  '去开启': 'Open settings',
+  '还没有': 'Not yet',
+  '已开启': 'Enabled',
+  '正在下载 {0}': 'Downloading {0}',
+  '{0} / {1}（{2}%）': '{0} / {1} ({2}%)',
+  '{0} 已下载': '{0} downloaded',
+  '加速节点：{0}': 'Mirror: {0}',
+  '当前安装包不支持应用内更新': 'This build does not support in-app updates',
+  '当前平台不支持应用内更新': 'In-app updates are not supported on this platform',
+  '应用更新未能完成': 'The app update did not complete',
 };

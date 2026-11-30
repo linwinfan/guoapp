@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import '../app_language.dart';
 import '../app_update.dart';
 import '../core_bridge.dart';
 import '../update_install.dart';
@@ -28,7 +29,7 @@ Future<bool> runInAppUpdate(
     if (!context.mounted) return false;
     if (!await UpdateInstall.canInstall()) {
       messenger.showSnackBar(
-        const SnackBar(content: Text('尚未获得安装权限，请在系统设置中允许后重试')),
+        SnackBar(content: Text(tr('尚未获得安装权限，请在系统设置中允许后重试'))),
       );
       return false;
     }
@@ -38,7 +39,11 @@ Future<bool> runInAppUpdate(
     directory = await updateStorageDirectory();
   } catch (failure) {
     messenger.showSnackBar(
-      SnackBar(content: Text(failure is Exception ? failure.toString() : '更新目录不可用')),
+      SnackBar(
+        content: Text(
+          failure is UpdateInstallFailure ? tr(failure.message) : tr('更新目录不可用'),
+        ),
+      ),
     );
     return false;
   }
@@ -48,7 +53,11 @@ Future<bool> runInAppUpdate(
     await repository.startUpdateDownload(current, directory);
   } catch (failure) {
     messenger.showSnackBar(
-      SnackBar(content: Text(failure is AppFailure ? '下载失败：$failure' : '下载失败，请稍后再试')),
+      SnackBar(
+        content: Text(
+          failure is AppFailure ? tr('下载失败：{0}', [failure]) : tr('下载失败，请稍后再试'),
+        ),
+      ),
     );
     return false;
   }
@@ -69,8 +78,8 @@ Future<bool> runInAppUpdate(
       SnackBar(
         content: Text(
           failure is UpdateInstallFailure
-              ? failure.message
-              : '无法打开系统安装器',
+              ? tr(failure.message)
+              : tr('无法打开系统安装器'),
         ),
       ),
     );
@@ -82,17 +91,17 @@ Future<bool> _askInstallPermission(BuildContext context) async {
   final choice = await showDialog<bool>(
     context: context,
     builder: (dialogContext) => AlertDialog(
-      title: const Text('需要安装权限'),
-      content: const Text('应用内更新需要允许安装未知应用，是否现在前往系统设置开启？'),
+      title: Text(tr('需要安装权限')),
+      content: Text(tr('应用内更新需要允许安装未知应用，是否现在前往系统设置开启？')),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(dialogContext, false),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
         FilledButton(
           autofocus: true,
           onPressed: () => Navigator.pop(dialogContext, true),
-          child: const Text('去开启'),
+          child: Text(tr('去开启')),
         ),
       ],
     ),
@@ -103,17 +112,17 @@ Future<bool> _askInstallPermission(BuildContext context) async {
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (dialogContext) => AlertDialog(
-      title: const Text('权限开启了吗'),
-      content: const Text('在系统设置中允许后，点「已开启」继续下载更新。'),
+      title: Text(tr('权限开启了吗')),
+      content: Text(tr('在系统设置中允许后，点「已开启」继续下载更新。')),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(dialogContext, false),
-          child: const Text('还没有'),
+          child: Text(tr('还没有')),
         ),
         FilledButton(
           autofocus: true,
           onPressed: () => Navigator.pop(dialogContext, true),
-          child: const Text('已开启'),
+          child: Text(tr('已开启')),
         ),
       ],
     ),
@@ -173,10 +182,7 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
   void initState() {
     super.initState();
     _poll();
-    _timer = Timer.periodic(
-      const Duration(milliseconds: 500),
-      (_) => _poll(),
-    );
+    _timer = Timer.periodic(const Duration(milliseconds: 500), (_) => _poll());
   }
 
   @override
@@ -194,9 +200,7 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
       if (!progress.active) widget.onSettled(progress);
     } catch (_) {
       if (!mounted) return;
-      widget.onSettled(
-        const UpdateProgress(error: '更新状态读取失败，请稍后再试'),
-      );
+      widget.onSettled(UpdateProgress(error: tr('更新状态读取失败，请稍后再试')));
     }
   }
 
@@ -205,7 +209,7 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
     final progress = _progress;
     final percent = progress.total > 0 ? (progress.fraction * 100).round() : 0;
     return AlertDialog(
-      title: Text('正在下载 ${widget.version}'),
+      title: Text(tr('正在下载 {0}', [widget.version])),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -218,21 +222,27 @@ class _UpdateProgressDialogState extends State<_UpdateProgressDialog> {
           const SizedBox(height: 12),
           Text(
             progress.total > 0
-                ? '${_size(progress.received)} / ${_size(progress.total)}（$percent%）'
-                : '${_size(progress.received)} 已下载',
+                ? tr('{0} / {1}（{2}%）', [
+                    _size(progress.received),
+                    _size(progress.total),
+                    percent,
+                  ])
+                : tr('{0} 已下载', [_size(progress.received)]),
           ),
           if (progress.mirror.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Text('加速节点：${progress.mirror}',
-                  style: Theme.of(context).textTheme.bodySmall),
+              child: Text(
+                tr('加速节点：{0}', [progress.mirror]),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ),
         ],
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
+          child: Text(tr('取消')),
         ),
       ],
     );
