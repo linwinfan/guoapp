@@ -4,8 +4,10 @@ import 'dart:math';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app_device.dart';
+import '../../app_language.dart';
 import '../../core_bridge.dart';
 import '../../download_collections.dart';
 import '../../download_export.dart';
@@ -84,15 +86,19 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     if (ids.isEmpty ||
         !await confirmRemoval(
           context,
-          title: '删除 ${ids.length} 集？',
-          message: '视频文件会一起删除。',
-          action: '删除',
+          title: tr('删除 {0} 集？', [ids.length]),
+          message: tr('视频文件会一起删除。'),
+          action: tr('删除'),
         ) ||
         !mounted) {
       return;
     }
     setState(() => _busy = true);
-    final removed = await removeDownloads(context, ids.toList(), done: '已删除');
+    final removed = await removeDownloads(
+      context,
+      ids.toList(),
+      done: tr('已删除'),
+    );
     await widget.downloads.refresh();
     if (!mounted) return;
     if (removed && ids.length == item.episodes.length) {
@@ -130,7 +136,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     ];
     try {
       if (!await AppDevice.requestVideoExport()) {
-        throw AppFailure('未获得存储权限，无法导出');
+        throw AppFailure(tr('未获得存储权限，无法导出'));
       }
     } catch (error) {
       messenger.showSnackBar(SnackBar(content: Text('$error')));
@@ -146,7 +152,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       builder: (context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          title: const Text('导出到 Movies'),
+          title: Text(tr('导出到 Movies')),
           content: ValueListenableBuilder(
             valueListenable: exported,
             builder: (context, count, _) => Column(
@@ -154,7 +160,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 16,
               children: [
-                Text('已导出 $count / ${jobs.length} 集'),
+                Text(tr('已导出 {0} / {1} 集', [count, jobs.length])),
                 LinearProgressIndicator(value: count / jobs.length),
               ],
             ),
@@ -177,8 +183,8 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       SnackBar(
         content: Text(
           failures.isEmpty
-              ? '已导出到 Movies/${safeFileName(item.drama.title)}'
-              : '${failures.length} 集未能导出：${failures.first}',
+              ? tr('已导出到 Movies/{0}', [safeFileName(item.drama.title)])
+              : tr('{0} 集未能导出：{1}', [failures.length, failures.first]),
         ),
       ),
     );
@@ -191,84 +197,6 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
         _selection = null;
       });
     }
-  }
-
-  Future<void> _cacheDramaDanmaku(DownloadedDrama item) async {
-    final missing = [
-      for (final job in item.episodes)
-        if (!job.danmakuCached) job,
-    ];
-    List<DownloadJob>? targets;
-    if (missing.length == item.episodes.length) {
-      targets = item.episodes;
-    } else if (missing.isEmpty) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('更新弹幕'),
-          content: Text('已下载的 ${item.episodes.length} 集都已缓存弹幕，重新拉取将覆盖更新为最新弹幕。'),
-          actions: [
-            FocusRing(
-              radius: 20,
-              child: TextButton(
-                autofocus: true,
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('取消'),
-              ),
-            ),
-            FocusRing(
-              radius: 20,
-              child: FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('更新全部'),
-              ),
-            ),
-          ],
-        ),
-      );
-      if (confirmed == true) targets = item.episodes;
-    } else {
-      final choice = await showDialog<String>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('缓存弹幕'),
-          content: Text(
-            '共有 ${missing.length} 集尚未缓存弹幕，其余 ${item.episodes.length - missing.length} 集已有缓存。',
-          ),
-          actions: [
-            FocusRing(
-              radius: 20,
-              child: TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('取消'),
-              ),
-            ),
-            FocusRing(
-              radius: 20,
-              child: TextButton(
-                onPressed: () => Navigator.pop(context, 'all'),
-                child: Text('全部更新 (${item.episodes.length})'),
-              ),
-            ),
-            FocusRing(
-              radius: 20,
-              child: FilledButton(
-                autofocus: true,
-                onPressed: () => Navigator.pop(context, 'missing'),
-                child: Text('仅补未缓存 (${missing.length})'),
-              ),
-            ),
-          ],
-        ),
-      );
-      if (choice == 'missing') {
-        targets = missing;
-      } else if (choice == 'all') {
-        targets = item.episodes;
-      }
-    }
-    if (targets == null || targets.isEmpty || !mounted) return;
-    await _cacheDanmakuJobs(item, targets);
   }
 
   Future<void> _cacheSelectedDanmaku(
@@ -291,14 +219,14 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     if (job.durationMs > 0) return job.durationMs;
     final plan = await repository.localPlayback(job.drama, job.episode);
     if (plan == null || !plan.local) {
-      throw AppFailure('第 ${job.episode.number} 集本地文件不可用');
+      throw AppFailure(tr('第 {0} 集本地文件不可用', [job.episode.number]));
     }
     try {
       final probe = await executor.probe(plan.url);
       if (probe.duration.isFinite && probe.duration > 0) {
         return (probe.duration * 1000).round();
       }
-      throw AppFailure('无法读取第 ${job.episode.number} 集时长');
+      throw AppFailure(tr('无法读取第 {0} 集时长', [job.episode.number]));
     } finally {
       if (plan.session.isNotEmpty) {
         unawaited(repository.release(plan.session));
@@ -323,7 +251,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       builder: (context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          title: const Text('缓存弹幕'),
+          title: Text(tr('缓存弹幕')),
           content: ValueListenableBuilder(
             valueListenable: progress,
             builder: (context, count, _) => Column(
@@ -331,7 +259,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 16,
               children: [
-                Text('已处理 $count / ${jobs.length} 集'),
+                Text(tr('已处理 {0} / {1} 集', [count, jobs.length])),
                 LinearProgressIndicator(value: count / jobs.length),
               ],
             ),
@@ -341,7 +269,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
               radius: 20,
               child: TextButton(
                 onPressed: () => stopped = true,
-                child: const Text('停止'),
+                child: Text(tr('停止')),
               ),
             ),
           ],
@@ -374,10 +302,14 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     progress.dispose();
     await widget.downloads.refresh();
     final summary = stopped
-        ? '已停止，已缓存 $succeeded 集弹幕（共 $totalItems 条）'
+        ? tr('已停止，已缓存 {0} 集弹幕（共 {1} 条）', [succeeded, totalItems])
         : failures.isEmpty
-        ? '已缓存 $succeeded 集弹幕，共 $totalItems 条'
-        : '已缓存 $succeeded 集，${failures.length} 集失败：${failures.first}';
+        ? tr('已缓存 {0} 集弹幕，共 {1} 条', [succeeded, totalItems])
+        : tr('已缓存 {0} 集，{1} 集失败：{2}', [
+            succeeded,
+            failures.length,
+            failures.first,
+          ]);
     messenger.showSnackBar(SnackBar(content: Text(summary)));
     if (!mounted) return;
     setState(() {
@@ -452,7 +384,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       );
 
   Widget _fillButton(Drama drama, {bool icon = true}) => _textButton(
-    '补齐缺集',
+    tr('补齐缺集'),
     _updater!.busy || _busy ? null : () => _fill(drama),
     icon: icon ? Icons.refresh_rounded : null,
   );
@@ -463,7 +395,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
   );
 
   Widget _editButton(DownloadedDrama? item, {bool icon = true}) => _textButton(
-    '编辑',
+    tr('编辑'),
     item == null ? null : () => setState(() => _selection = {}),
     icon: icon ? Icons.check_box_outlined : null,
   );
@@ -472,7 +404,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     final all = {for (final job in item.episodes) job.id};
     final everything = selection.length == all.length;
     return _textButton(
-      everything ? '取消全选' : '全选',
+      everything ? tr('取消全选') : tr('全选'),
       () => setState(() => _selection = everything ? {} : all),
     );
   }
@@ -493,7 +425,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
           ? null
           : () => _merge(item, selection),
       icon: Icon(Icons.merge_rounded, size: compact ? 16 : 18),
-      label: const Text('合并', maxLines: 1, softWrap: false),
+      label: Text(tr('合并'), maxLines: 1, softWrap: false),
     ),
   );
 
@@ -513,7 +445,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
           ? null
           : () => _cacheSelectedDanmaku(item, selection),
       icon: Icon(Icons.subtitles_outlined, size: compact ? 16 : 18),
-      label: const Text('弹幕', maxLines: 1, softWrap: false),
+      label: Text(tr('弹幕'), maxLines: 1, softWrap: false),
     ),
   );
 
@@ -532,11 +464,8 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       onPressed: selection.isEmpty || _busy
           ? null
           : () => _export(item, selection),
-      icon: Icon(
-        Icons.drive_folder_upload_outlined,
-        size: compact ? 16 : 18,
-      ),
-      label: const Text('导出', maxLines: 1, softWrap: false),
+      icon: Icon(Icons.drive_folder_upload_outlined, size: compact ? 16 : 18),
+      label: Text(tr('导出'), maxLines: 1, softWrap: false),
     ),
   );
 
@@ -552,15 +481,13 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
         style: FilledButton.styleFrom(
           backgroundColor: colors.error,
           foregroundColor: colors.onError,
-          padding: compact
-              ? const EdgeInsets.symmetric(horizontal: 6)
-              : null,
+          padding: compact ? const EdgeInsets.symmetric(horizontal: 6) : null,
         ),
         onPressed: selection.isEmpty || _busy
             ? null
             : () => _remove(item, selection),
         icon: Icon(Icons.delete_outline_rounded, size: compact ? 16 : 18),
-        label: const Text('删除', maxLines: 1, softWrap: false),
+        label: Text(tr('删除'), maxLines: 1, softWrap: false),
       ),
     );
   }
@@ -576,18 +503,18 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
           ? AppBar(
               title: Text(drama.title),
               actions: [
-                _textButton('详情', () => _openDetail(drama)),
+                _textButton(tr('详情'), () => _openDetail(drama)),
                 _editButton(item, icon: false),
                 const SizedBox(width: 8),
               ],
             )
           : AppBar(
               leading: IconButton(
-                tooltip: '退出编辑',
+                tooltip: tr('退出编辑'),
                 onPressed: () => setState(() => _selection = null),
                 icon: const Icon(Icons.close_rounded),
               ),
-              title: Text('已选择 ${selection.length} 集'),
+              title: Text(tr('已选择 {0} 集', [selection.length])),
               actions: [
                 _fillButton(drama, icon: false),
                 _selectAll(item, selection),
@@ -656,7 +583,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                       child: editing
                           ? IconButton(
                               key: const ValueKey('close'),
-                              tooltip: '退出编辑',
+                              tooltip: tr('退出编辑'),
                               onPressed: () =>
                                   setState(() => _selection = null),
                               icon: const Icon(Icons.close_rounded),
@@ -670,7 +597,9 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                           duration: Motion.short,
                           alignment: AlignmentDirectional.centerStart,
                           child: Text(
-                            editing ? '已选择 ${selection.length} 集' : drama.title,
+                            editing
+                                ? tr('已选择 {0} 集', [selection.length])
+                                : drama.title,
                             key: ValueKey(editing),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -700,7 +629,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                                   _exportButton(item, selection),
                                 _deleteButton(item, selection),
                                 _textButton(
-                                  '完成',
+                                  tr('完成'),
                                   () => setState(() => _selection = null),
                                 ),
                               ],
@@ -711,7 +640,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                               spacing: 8,
                               children: [
                                 _textButton(
-                                  '详情',
+                                  tr('详情'),
                                   () => _openDetail(drama),
                                   icon: Icons.info_outline_rounded,
                                 ),
@@ -757,17 +686,15 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
             children: [
               SourceTag(item.drama.source),
               Text(
-                '已下载 ${item.episodes.length} 集 · ${formatBytes(item.bytes)}'
-                '${danmakuSupported ? ' · 弹幕 $danmakuCached/${item.episodes.length}' : ''}'
-                '${item.pending > 0 ? ' · 另有 ${item.pending} 集在下载中' : ''}',
+                [
+                  tr('已下载 {0} 集', [item.episodes.length]),
+                  formatBytes(item.bytes),
+                  if (danmakuSupported)
+                    tr('弹幕 {0}/{1}', [danmakuCached, item.episodes.length]),
+                  if (item.pending > 0) tr('另有 {0} 集在下载中', [item.pending]),
+                ].join(' · '),
                 style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
               ),
-              if (danmakuSupported && selection == null)
-                _textButton(
-                  danmakuCached == item.episodes.length ? '更新弹幕' : '缓存弹幕',
-                  _busy ? null : () => _cacheDramaDanmaku(item),
-                  icon: Icons.subtitles_outlined,
-                ),
             ],
           ),
         ),
@@ -793,7 +720,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                       ),
                     ),
                   ),
-                  _textButton('停止', updater.cancel),
+                  _textButton(tr('停止'), updater.cancel),
                 ],
               ),
             ),
@@ -821,9 +748,9 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ...header,
-          const Expanded(
+          Expanded(
             child: StatusView(
-              title: '没有已下载的剧集',
+              title: tr('没有已下载的剧集'),
               icon: Icons.download_done_rounded,
             ),
           ),
@@ -958,9 +885,21 @@ class _EpisodeListState extends State<_EpisodeList> {
     if (selection == null || index == null) return;
     _dragAdds = !selection.contains(_episodes[index].id);
     _dragAnchor = index;
-    _dragBase = selection;
+    _dragBase = Set.of(selection);
     _dragPoint = point;
     if (widget.touch) _mark(index);
+  }
+
+  void _longPressStart(Offset point) {
+    final index = _hit(point, exact: true);
+    if (index == null) return;
+    unawaited(HapticFeedback.selectionClick());
+    final selection = widget.selection ?? const <String>{};
+    _dragAdds = !selection.contains(_episodes[index].id);
+    _dragAnchor = index;
+    _dragBase = Set.of(selection);
+    _dragPoint = point;
+    _mark(index);
   }
 
   void _dragMove(Offset point) {
@@ -1070,7 +1009,7 @@ class _EpisodeListState extends State<_EpisodeList> {
                   onTap: selecting
                       ? () => _toggle(index)
                       : () => widget.onPlay(index),
-                  onLongPress: selecting
+                  onLongPress: widget.touch || selecting
                       ? null
                       : () => widget.onSelect({job.id}),
                 );
@@ -1090,6 +1029,10 @@ class _EpisodeListState extends State<_EpisodeList> {
               : null,
           onHorizontalDragEnd: selecting ? (_) => _dragEnd() : null,
           onHorizontalDragCancel: selecting ? _dragEnd : null,
+          onLongPressStart: (details) => _longPressStart(details.localPosition),
+          onLongPressMoveUpdate: (details) => _dragMove(details.localPosition),
+          onLongPressEnd: (_) => _dragEnd(),
+          onLongPressCancel: _dragEnd,
           child: list,
         );
       }
@@ -1140,35 +1083,35 @@ class _FillDialog extends StatelessWidget {
       final List<Widget> actions;
       if (snapshot.hasError) {
         content = Text('${snapshot.error}');
-        actions = [_button(context, '关闭')];
+        actions = [_button(context, tr('关闭'))];
       } else if (plan == null) {
-        content = const Row(
+        content = Row(
           spacing: 16,
           children: [
             SizedBox.square(
               dimension: 20,
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
-            Text('正在读取最新分集…'),
+            Text(tr('正在读取最新分集…')),
           ],
         );
-        actions = [_button(context, '取消')];
+        actions = [_button(context, tr('取消'))];
       } else {
         final vip = plan.skippedVip > 0
-            ? '\n另有 ${plan.skippedVip} 集 VIP，下载设置里没有包含 VIP 集，不会加入。'
+            ? tr('\n另有 {0} 集 VIP，下载设置里没有包含 VIP 集，不会加入。', [plan.skippedVip])
             : '';
         content = Text(
           plan.missing == 0
-              ? '本剧已全部下载，没有需要补齐的集。$vip'
-              : '本剧还有 ${plan.missing} 集没有下载，确认后加入下载。$vip',
+              ? tr('本剧已全部下载，没有需要补齐的集。{0}', [vip])
+              : tr('本剧还有 {0} 集没有下载，确认后加入下载。{1}', [plan.missing, vip]),
         );
         actions = plan.missing == 0
-            ? [_button(context, '知道了')]
+            ? [_button(context, tr('知道了'))]
             : [
-                _button(context, '取消'),
+                _button(context, tr('取消')),
                 _button(
                   context,
-                  '补齐 ${plan.missing} 集',
+                  tr('补齐 {0} 集', [plan.missing]),
                   result: plan,
                   primary: true,
                 ),
@@ -1176,7 +1119,7 @@ class _FillDialog extends StatelessWidget {
       }
       final state = snapshot.hasError ? 2 : (plan == null ? 0 : 1);
       return AlertDialog(
-        title: const Text('补齐缺集'),
+        title: Text(tr('补齐缺集')),
         content: AnimatedSize(
           duration: Motion.of(context, Motion.medium),
           curve: Motion.standard,
@@ -1216,14 +1159,17 @@ class _EpisodeCard extends StatelessWidget {
       if (job.actualQuality > 0) '${job.actualQuality}P',
       formatBytes(job.bytes),
       if (job.danmakuCached)
-        job.danmakuCount > 0 ? '弹幕 ${job.danmakuCount}' : '无弹幕',
+        job.danmakuCount > 0 ? tr('弹幕 {0}', [job.danmakuCount]) : tr('无弹幕'),
     ].join(' · ');
     return Semantics(
       button: true,
       checked: selected,
-      label:
-          '第 ${episode.number} 集${episode.vip ? '，VIP' : ''}'
-          '${watching ? '，看到这里' : ''}，$meta',
+      label: [
+        tr('第 {0} 集', [episode.number]),
+        if (episode.vip) 'VIP',
+        if (watching) tr('看到这里'),
+        meta,
+      ].join(tr('，')),
       excludeSemantics: true,
       child: FocusRing(
         radius: 14,
@@ -1256,7 +1202,7 @@ class _EpisodeCard extends StatelessWidget {
                           spacing: 6,
                           children: [
                             Text(
-                              '第 ${episode.number} 集',
+                              tr('第 {0} 集', [episode.number]),
                               style: const TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w600,
@@ -1266,7 +1212,7 @@ class _EpisodeCard extends StatelessWidget {
                             if (watching)
                               Flexible(
                                 child: Text(
-                                  '看到这里',
+                                  tr('看到这里'),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
