@@ -47,8 +47,7 @@ class FakeSeamlessPlatform extends PlatformPlayer
   @override
   Future<int?> networkSpeedBytesPerSecond() async => speedBytesPerSecond;
 
-  @override
-  Future<Map<String, Object?>?> videoDiagnostics() async => const {
+  Map<String, Object?> diagnostics = const {
     'backend': 'exoplayer',
     'software': false,
     'lowMemory': true,
@@ -59,6 +58,9 @@ class FakeSeamlessPlatform extends PlatformPlayer
     'height': 1920,
     'droppedFrames': 0,
   };
+
+  @override
+  Future<Map<String, Object?>?> videoDiagnostics() async => diagnostics;
 }
 
 class FakePlayer implements Player {
@@ -76,6 +78,7 @@ class FakePlayer implements Player {
   final _videoParams = StreamController<VideoParams>.broadcast(sync: true);
   final _error = StreamController<String>.broadcast(sync: true);
   final _buffering = StreamController<bool>.broadcast(sync: true);
+  final _tracks = StreamController<Tracks>.broadcast(sync: true);
 
   @override
   PlatformPlayer? platform;
@@ -101,13 +104,22 @@ class FakePlayer implements Player {
     const Stream.empty(),
     const Stream.empty(),
     const Stream.empty(),
-    const Stream.empty(),
+    _tracks.stream,
     const Stream.empty(),
     const Stream.empty(),
     const Stream.empty(),
     const Stream.empty(),
     _error.stream,
   );
+
+  void emitTracks({required bool video, required bool audio}) {
+    _tracks.add(
+      Tracks(
+        video: video ? const [VideoTrack('0', null, null)] : const [],
+        audio: audio ? const [AudioTrack('0', null, null)] : const [],
+      ),
+    );
+  }
 
   void progress(Duration position, {Duration? duration}) {
     state = state.copyWith(
