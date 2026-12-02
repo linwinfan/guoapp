@@ -522,18 +522,22 @@ void main() {
       'cover blur settings restore and older launch flags migrate',
       () async {
         final store = await _open();
-        expect(store.blurCoversLaunch, 'off');
+        expect(store.blurCoversButton, isTrue);
+        expect(store.blurCoversLaunch, 'adult');
         expect(store.blurAllCovers, isTrue);
-        await store.setBlurCoversLaunch('adult');
+        await store.setBlurCoversButton(false);
+        await store.setBlurCoversLaunch('all');
         await store.setBlurAllCovers(false);
         await store.setExploreBanner(false);
         final backup = jsonDecode(await store.exportBackup()) as Map;
 
+        await store.setBlurCoversButton(true);
         await store.setBlurCoversLaunch('off');
         await store.setBlurAllCovers(true);
         await store.setExploreBanner(true);
         await store.importBackup(jsonEncode(backup));
-        expect(store.blurCoversLaunch, 'adult');
+        expect(store.blurCoversButton, isFalse);
+        expect(store.blurCoversLaunch, 'all');
         expect(store.blurAllCovers, isFalse);
         expect(store.exploreBanner, isFalse);
 
@@ -542,6 +546,10 @@ void main() {
           ..['blurCoversOnLaunch'] = true;
         await store.importBackup(jsonEncode(backup));
         expect(store.blurCoversLaunch, 'all');
+
+        backup['blurCoversOnLaunch'] = false;
+        await store.importBackup(jsonEncode(backup));
+        expect(store.blurCoversLaunch, 'off');
 
         backup['blurCoversLaunch'] = 'blurry';
         await expectLater(
@@ -755,6 +763,30 @@ void main() {
     expect(store.recentSearches, ['丙', '甲']);
     final restarted = await restartStore(store);
     expect(restarted.recentSearches, ['丙', '甲']);
+  });
+
+  test('recent searches keep up to 100 entries across backups', () async {
+    final store = await _open();
+    for (var i = 1; i <= 105; i++) {
+      await store.rememberSearch('关键词$i');
+    }
+    expect(store.recentSearches.length, 100);
+    expect(store.recentSearches.first, '关键词105');
+    expect(store.recentSearches.last, '关键词6');
+
+    final backup = jsonDecode(await store.exportBackup()) as Map;
+    await store.clearRecentSearches();
+    await store.importBackup(jsonEncode(backup));
+    expect(store.recentSearches.length, 100);
+    expect(store.recentSearches.first, '关键词105');
+    expect(store.recentSearches.last, '关键词6');
+
+    final library = (backup['libraries'] as Map)['default'] as Map;
+    library['recentSearches'] = [for (var i = 0; i <= 100; i++) '词$i'];
+    await expectLater(
+      store.importBackup(jsonEncode(backup)),
+      throwsFormatException,
+    );
   });
 
   test('erasing all data clears preferences and blocks later writes', () async {

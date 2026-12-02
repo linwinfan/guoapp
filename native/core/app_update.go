@@ -69,6 +69,8 @@ func nativeAppBuildNumber(version string) (int, bool) {
 }
 
 func (engine *nativeEngine) installID() (string, error) {
+	engine.installIDMu.Lock()
+	defer engine.installIDMu.Unlock()
 	path := filepath.Join(engine.directory, "install-id")
 	if data, err := os.ReadFile(path); err == nil && nativeInstallIDPattern.Match(data) {
 		return string(data), nil
@@ -78,7 +80,10 @@ func (engine *nativeEngine) installID() (string, error) {
 		return "", err
 	}
 	id := hex.EncodeToString(buffer)
-	return id, os.WriteFile(path, []byte(id), 0600)
+	if err := writeNativeCacheFile(path, []byte(id)); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (engine *nativeEngine) reportUsage(ctx context.Context, version string) error {

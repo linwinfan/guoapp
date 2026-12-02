@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
+import '../../content_translation.dart';
 import '../../drama_details.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/translated_text.dart';
 import 'poster_glow.dart';
 
 const _background = Color(0xFF101015);
@@ -493,7 +495,11 @@ class TelevisionDetailState extends State<TelevisionDetail> {
     children: [
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: _inset),
-        child: SizedBox(height: 225, child: _header()),
+        child: ValueListenableBuilder(
+          valueListenable: contentTranslation.active,
+          builder: (_, translating, _) =>
+              SizedBox(height: translating ? 264 : 225, child: _header()),
+        ),
       ),
       if (_seasoned)
         Padding(padding: const EdgeInsets.only(top: 26), child: _seasonTabs()),
@@ -561,20 +567,24 @@ class TelevisionDetailState extends State<TelevisionDetail> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 24,
       children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x73000000),
-                blurRadius: 30,
-                offset: Offset(0, 10),
-              ),
-            ],
-          ),
-          child: SizedBox(
-            width: 150,
-            child: DramaCover(drama: drama, radius: 10, details: false),
+        Align(
+          alignment: Alignment.topLeft,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x73000000),
+                  blurRadius: 30,
+                  offset: Offset(0, 10),
+                ),
+              ],
+            ),
+            child: SizedBox(
+              width: 150,
+              height: 225,
+              child: DramaCover(drama: drama, radius: 10, details: false),
+            ),
           ),
         ),
         Expanded(
@@ -591,6 +601,11 @@ class TelevisionDetailState extends State<TelevisionDetail> {
                   Colors.white,
                   FontWeight.w700,
                 ).copyWith(letterSpacing: 1),
+              ),
+              TranslatedText(
+                drama.title,
+                maxLines: 1,
+                style: _text(16, 24, const Color(0xFFC9C9D3)),
               ),
               const SizedBox(height: 6),
               Text.rich(
@@ -627,9 +642,16 @@ class TelevisionDetailState extends State<TelevisionDetail> {
                               horizontal: 10,
                               vertical: 2,
                             ),
-                            child: Text(
+                            child: TranslatedText(
                               tag,
-                              style: _text(12, 20, const Color(0xFFC9C9D3)),
+                              builder: (translation) => Text(
+                                '$tag · $translation',
+                                style: _text(12, 20, const Color(0xFFC9C9D3)),
+                              ),
+                              placeholder: Text(
+                                tag,
+                                style: _text(12, 20, const Color(0xFFC9C9D3)),
+                              ),
                             ),
                           ),
                         ),
@@ -641,11 +663,31 @@ class TelevisionDetailState extends State<TelevisionDetail> {
                 const SizedBox(height: 12),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 600),
-                  child: Text(
+                  child: TranslatedText(
                     drama.description,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: _text(14, 22, const Color(0xFFB9B9C4)),
+                    builder: (translation) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          drama.description,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: _text(14, 22, const Color(0xFFB9B9C4)),
+                        ),
+                        Text(
+                          translation,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: _text(14, 22, const Color(0xFFB9B9C4)),
+                        ),
+                      ],
+                    ),
+                    placeholder: Text(
+                      drama.description,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: _text(14, 22, const Color(0xFFB9B9C4)),
+                    ),
                   ),
                 ),
               ],

@@ -417,6 +417,17 @@ class SettingsSection extends StatelessWidget {
                     saveSetting(context, () => setWindowOnTop(value)),
               ),
             ),
+            if (Platform.isWindows)
+              ValueListenableBuilder(
+                valueListenable: miniWindowOnTop,
+                builder: (context, enabled, _) => SwitchTile(
+                  title: tr('小窗置顶'),
+                  subtitle: tr('进入小窗播放时自动置顶窗口，关闭后小窗不再强制置顶'),
+                  value: enabled,
+                  onChanged: (value) =>
+                      saveSetting(context, () => setMiniWindowOnTop(value)),
+                ),
+              ),
           ],
         ),
     ];
@@ -588,7 +599,7 @@ class SettingsSection extends StatelessWidget {
   List<Widget> _backup() => [
     WebDavCard(store: store),
     _BackupCard(store: store),
-    _Note(tr('WebDAV 仅同步当前用户的追剧、追剧更新状态和观看记录，密码仅保存在本机，不会进入备份文件。')),
+    _Note(tr('WebDAV 仅同步当前用户的追剧、追剧更新状态、观看记录和搜索历史，密码仅保存在本机，不会进入备份文件。')),
   ];
 
   List<Widget> _proxy(BuildContext context) {

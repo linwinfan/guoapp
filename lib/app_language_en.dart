@@ -36,7 +36,7 @@ const englishTexts = <String, String>{
   '当前环境不支持下载': 'Downloads aren\'t supported here',
   '当前环境不支持处理下载': 'Processing downloads isn\'t supported here',
   '当前环境不支持缓存弹幕': 'Caching danmaku isn\'t supported here',
-  '当前版本不支持登录青空次元': 'This version doesn\'t support signing in to Sorani',
+  '当前版本不支持登录此站源': 'This version doesn\'t support signing in to this source',
   '仅管理员可修改本机资源设置': 'Only the admin can change this device\'s resource settings',
   '本集暂不支持弹幕': 'Danmaku isn\'t available for this episode',
   '当前版本不包含此站源': 'This version doesn\'t include this source',
@@ -44,8 +44,7 @@ const englishTexts = <String, String>{
   '当前用户仅支持在线观看': 'The current user can only watch online',
   '仅管理员可更改下载目录': 'Only the admin can change the download folder',
   '仅管理员可删除全部数据': 'Only the admin can delete all data',
-  '仅管理员可登录或退出青空次元账号':
-      'Only the admin can sign in to or out of the Sorani account',
+  '仅管理员可登录或退出站源账号': 'Only the admin can sign in to or out of source accounts',
   '请先解锁当前用户': 'Unlock the current user first',
   '读取失败，请重试': 'Failed to load. Please try again',
   '用户已切换，请重新操作': 'The user has changed. Please try again',
@@ -104,7 +103,7 @@ const englishTexts = <String, String>{
       'Episode {0} hasn\'t been converted to mp4 yet and can\'t be exported',
   '已导出，但 App 内副本未能删除：{0}':
       'Exported, but the in-app copy couldn\'t be deleted: {0}',
-  '、': ',',
+  '、': ', ',
   '未命名': 'Untitled',
   '第{0}集': 'Ep. {0}',
   '第{0}-{1}集等{2}集': 'Ep. {0}-{1} and more ({2} episodes)',
@@ -332,7 +331,7 @@ const englishTexts = <String, String>{
   '定位当前': 'Jump to current',
   '正在浏览': 'Browsing',
   '选集分段': 'Episode ranges',
-  '，': ',',
+  '，': ', ',
   '看至第{0}集': 'Watched to ep. {0}',
   '待上线': 'Coming soon',
   '系列多季': 'Multiple seasons',
@@ -528,10 +527,13 @@ const englishTexts = <String, String>{
   '设备注册未完成': 'Device registration incomplete',
   '{0} 已安装，但{1}；下次打开应用时会再次注册':
       '{0} is installed, but {1}. It will register again next time the app opens',
+  '游客账号注册未完成': 'Guest account registration incomplete',
+  '{0} 已安装，但{1}；稍后可在模块页手动登录':
+      '{0} is installed, but {1}. You can sign in manually from the Modules page later',
   '{0}：{1}': '{0}: {1}',
   '站源{0}失败：{1}': 'Source {0} failed: {1}',
   '安装': 'Install',
-  '；': ';',
+  '；': '; ',
   '已{0} {1} 个站源': '{0}: {1} sources done',
   '{0} 个失败：{1}': '{0} failed: {1}',
   '无法读取模块仓库，备份里的模块未安装：{0}':
@@ -790,10 +792,10 @@ const englishTexts = <String, String>{
   '备份已保存': 'Backup saved',
   '备份文件过大或无法读取': 'The backup file is too large or can\'t be read',
   '恢复备份？': 'Restore backup?',
-  '包含 {0} 个用户、{1} 个模块。': 'Contains {0} users and {1} modules.',
-  '包含 {0} 个用户。': 'Contains {0} users.',
+  '包含 {0} 个用户、{1} 个模块。': 'Contains {0} users and {1} modules. ',
+  '包含 {0} 个用户。': 'Contains {0} users. ',
   '将替换本机的用户、追剧、观看记录、偏好设置和站源开关；已下载视频保留。':
-      'This replaces the users, follows, watch history, preferences and source switches on this device; downloaded videos are kept.',
+      'This replaces the users, follows, watch history, preferences and source switches on this device; downloaded videos are kept. ',
   '恢复后使用备份内的管理员密码登录，并可选择安装本机缺少的模块。':
       'After restoring, sign in with the admin password from the backup, and optionally install modules missing on this device.',
   '恢复后使用备份内的管理员密码登录。':
@@ -960,6 +962,13 @@ const englishTexts = <String, String>{
   '窗口置顶': 'Always on top',
   '窗口始终显示在其他窗口上方，重启应用后仍然生效':
       'Keeps the window above others, even after restarting the app',
+  '小窗置顶': 'Mini player always on top',
+  '鼠标穿透': 'Click-through',
+  '退出小窗': 'Exit mini player',
+  '可在右下角任务栏托盘图标中开关鼠标穿透或退出小窗':
+      'Toggle click-through or exit the mini player from the taskbar tray icon',
+  '进入小窗播放时自动置顶窗口，关闭后小窗不再强制置顶':
+      'Keeps the mini player above other windows; when off, the mini player is not forced on top',
   '小窗贴边隐藏': 'Hide mini player at edges',
   '小窗拖到屏幕边缘时自动收起，鼠标移到边缘展开':
       'The mini player tucks away when dragged to a screen edge and expands when the mouse reaches the edge',
@@ -1029,15 +1038,18 @@ const englishTexts = <String, String>{
   '支持 HTTP、HTTPS、SOCKS5': 'Supports HTTP, HTTPS and SOCKS5',
   '退出登录': 'Sign out',
   '登录': 'Sign in',
-  '请输入用户名或邮箱和密码': 'Enter your username or email and password',
+  '请输入{0}': 'Enter {0}',
   '安全验证': 'Security check',
+  '正在完成安全验证': 'Completing the security check',
+  '设备号无效': 'Invalid device ID',
+  '安全验证失败': 'Security check failed',
   '用户名或邮箱': 'Username or email',
   '密码': 'Password',
   '没有账号？在浏览器中注册': 'No account? Sign up in the browser',
   '按左右方向键移动拼图块，对齐后按确定键':
       'Use the left and right keys to move the puzzle piece, then press OK when aligned',
   '拖动下方滑块，让拼图块与缺口重合': 'Drag the slider so the puzzle piece fits the gap',
-  '登录青空': 'Sign in to Sorani',
+  '登录{0}': 'Sign in to {0}',
   '换一张': 'Another one',
   '暂不可用': 'Unavailable',
   '选择下载保存位置': 'Choose download location',
@@ -1198,17 +1210,17 @@ const englishTexts = <String, String>{
   'WebDAV 云同步': 'WebDAV cloud sync',
   'WebDAV 已配置 · 导出与恢复备份': 'WebDAV configured · Export and restore backups',
   'WebDAV 云同步、导出与恢复备份': 'WebDAV cloud sync, export and restore backups',
-  'WebDAV 仅同步当前用户的追剧、追剧更新状态和观看记录，密码仅保存在本机，不会进入备份文件。':
-      'WebDAV only syncs the current user\'s follows, update statuses, and watch history. Passwords are stored locally only and are never included in backup files.',
+  'WebDAV 仅同步当前用户的追剧、追剧更新状态、观看记录和搜索历史，密码仅保存在本机，不会进入备份文件。':
+      'WebDAV only syncs the current user\'s follows, update statuses, watch history, and search history. Passwords are stored locally only and are never included in backup files.',
   '已清除 WebDAV 配置': 'WebDAV configuration cleared',
   '配置已保存，但首次同步失败：{0}': 'Configuration saved, but initial sync failed: {0}',
   'WebDAV 配置已保存': 'WebDAV configuration saved',
   '用本机覆盖云端？': 'Overwrite cloud with local data?',
   '用云端覆盖本机？': 'Overwrite local data with cloud?',
-  '将使用当前用户本机的追剧、更新状态和观看记录直接替换云端文件，其他设备未合并的改动会被覆盖。':
-      'This will replace the cloud file with the current user\'s local follows, update statuses, and watch history. Unmerged changes from other devices will be overwritten.',
-  '将使用云端文件直接替换当前用户本机的追剧、更新状态和观看记录，本机未同步的改动会丢失。':
-      'This will replace the current user\'s local follows, update statuses, and watch history with the cloud file. Unsynced local changes will be lost.',
+  '将使用当前用户本机的追剧、更新状态、观看记录和搜索历史直接替换云端文件，其他设备未合并的改动会被覆盖。':
+      'This will replace the cloud file with the current user\'s local follows, update statuses, watch history, and search history. Unmerged changes from other devices will be overwritten.',
+  '将使用云端文件直接替换当前用户本机的追剧、更新状态、观看记录和搜索历史，本机未同步的改动会丢失。':
+      'This will replace the current user\'s local follows, update statuses, watch history, and search history with the cloud file. Unsynced local changes will be lost.',
   '覆盖云端': 'Overwrite cloud',
   '覆盖本机': 'Overwrite local',
   '已用本机记录覆盖云端': 'Cloud overwritten with local records',
@@ -1216,13 +1228,13 @@ const englishTexts = <String, String>{
   '正在双向合并同步…': 'Syncing and merging…',
   '上次失败：{0}': 'Last error: {0}',
   '上次同步：{0}': 'Last synced: {0}',
-  '点击立即与云端双向合并追剧与观看记录':
-      'Tap to sync and merge follows and watch history with the cloud now',
+  '点击立即与云端双向合并追剧、观看记录与搜索历史':
+      'Tap to sync and merge follows, watch history, and search history with the cloud now',
   '刚刚': 'Just now',
   '{0} 分钟前': '{0} min ago',
   '今天 {0}': 'Today {0}',
-  '同步追剧、更新状态与观看记录，多端自动双向合并':
-      'Sync follows, update statuses, and watch history across devices automatically',
+  '同步追剧、更新状态、观看记录与搜索历史，多端自动双向合并':
+      'Sync follows, update statuses, watch history, and search history across devices automatically',
   '已配置': 'Configured',
   '未配置': 'Not configured',
   '局域网扫码配置': 'LAN QR code setup',
@@ -1306,6 +1318,7 @@ const englishTexts = <String, String>{
   '云端同步记录无效': 'Invalid cloud sync records',
   '云端同步记录数量超出上限': 'Cloud sync record count exceeds the limit',
   '云端追剧状态无效': 'Invalid cloud follow status',
+  '云端搜索记录无效': 'Invalid cloud search history',
   '统一音频': 'Normalizing audio',
   '第 {0} 集的画面格式和其余集不同，无法无损合并。请分开选择格式相同的集，或删除后重新下载这些集。':
       'Episode {0} has a different video format from the others and can\'t be merged losslessly. Select episodes with the same format, or delete and re-download them.',
@@ -1335,4 +1348,17 @@ const englishTexts = <String, String>{
   '当前安装包不支持应用内更新': 'This build does not support in-app updates',
   '当前平台不支持应用内更新': 'In-app updates are not supported on this platform',
   '应用更新未能完成': 'The app update did not complete',
+  '翻译站源内容': 'Translate source content',
+  '在标题和简介下方显示设备端翻译，首次开启需下载约 30 MB 翻译模型':
+      'Shows on-device translations under titles and synopses. The first time downloads a translation model of about 30 MB',
+  '翻译模型下载失败，请检查网络后重试':
+      'Translation model download failed. Check your network and try again',
+  '翻译模型已就绪': 'Translation model ready',
+  '正在下载翻译模型': 'Downloading translation model',
+  '正在下载翻译模型（约 30 MB），已用时 {0}':
+      'Downloading translation model (about 30 MB), {0} elapsed',
+  '约 30 MB，用时取决于网络速度。下载完成后会自动开启翻译，可以先关闭此窗口。':
+      'About 30 MB; how long it takes depends on your network. Translation turns on automatically when it finishes, so you can close this window.',
+  '已用时 {0}': '{0} elapsed',
+  '后台下载': 'Run in background',
 };

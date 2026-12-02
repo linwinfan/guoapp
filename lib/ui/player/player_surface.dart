@@ -10,8 +10,9 @@ import '../../app_language.dart';
 import '../../media_controls.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
+import '../../source_account.dart';
 import '../app_scope.dart';
-import '../settings/sorani_account_view.dart';
+import '../settings/source_account_view.dart';
 import '../theme/motion.dart';
 import '../widgets/contained_slider.dart';
 import '../widgets/motion/motion_widgets.dart';
@@ -659,6 +660,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                   } else {
                     setState(_endSeek);
                   }
+                  widget.onSurface();
                   _scheduleHide();
                 },
               ),
@@ -1299,11 +1301,16 @@ class PlaybackFailure extends StatelessWidget {
                 runSpacing: 8,
                 alignment: WrapAlignment.center,
                 children: [
-                  if (session.loginRequired)
+                  if (session.loginRequired &&
+                      sourceAccountAvailable(session.detail.drama.source))
                     FilledButton(
                       focusNode: retryFocus,
                       onPressed: () async {
-                        if (await showSoraniLogin(context) != null) {
+                        if (await showSourceAccountLogin(
+                              context,
+                              source: session.detail.drama.source,
+                            ) !=
+                            null) {
                           await session.retry();
                         }
                       },

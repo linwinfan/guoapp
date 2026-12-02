@@ -80,40 +80,61 @@ class _MiniWindowViewState extends State<MiniWindowView> {
     session: () => _session,
     scope: PlayerInputScope.mini,
   );
-  final _focus = FocusNode(debugLabel: 'miniWindow');
   bool _hover = false;
   double? _seekValue;
+  bool _passthrough = PictureInPicture.instance.windowPassthrough;
 
   PlaybackSession get _session => widget.handle.session;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focus.requestFocus();
-    });
+    HardwareKeyboard.instance.addHandler(_key);
+    PictureInPicture.instance.addListener(_pipChanged);
   }
 
   @override
   void dispose() {
-    _focus.dispose();
+    PictureInPicture.instance.removeListener(_pipChanged);
+    HardwareKeyboard.instance.removeHandler(_key);
     super.dispose();
   }
 
-  KeyEventResult _key(FocusNode _, KeyEvent event) {
+  void _pipChanged() {
+    final passthrough = PictureInPicture.instance.windowPassthrough;
+    if (passthrough == _passthrough) return;
+    setState(() {
+      _passthrough = passthrough;
+      _hover = false;
+      _seekValue = null;
+    });
+  }
+
+  bool _key(KeyEvent event) {
+    if (!mounted ||
+        PlayerKeyClaim.isClaimed(event) ||
+        ModalRoute.of(context)?.isCurrent == false ||
+        focusedTextField() != null) {
+      return false;
+    }
     final down = event is KeyDownEvent;
-    final repeat = down || event is KeyRepeatEvent;
-    if (!repeat) return KeyEventResult.ignored;
-    if (event.logicalKey == LogicalKeyboardKey.escape) {
+    final keyboard = HardwareKeyboard.instance;
+    if (event.logicalKey == LogicalKeyboardKey.escape &&
+        !keyboard.isAltPressed &&
+        !keyboard.isControlPressed &&
+        !keyboard.isMetaPressed &&
+        !keyboard.isShiftPressed) {
       if (down) widget.onRestore();
-      return KeyEventResult.handled;
+      PlayerKeyClaim.claim(event);
+      return true;
     }
     final action = _inputs.bindings.resolveKey(event, PlayerInputScope.mini);
-    if (action == null) {
-      return KeyEventResult.ignored;
+    if (action == null) return false;
+    if (down || action.repeats && event is KeyRepeatEvent) {
+      _inputs.invoke(action);
     }
-    if (down || action.repeats) _inputs.invoke(action);
-    return KeyEventResult.handled;
+    PlayerKeyClaim.claim(event);
+    return true;
   }
 
   @override
@@ -122,22 +143,16 @@ class _MiniWindowViewState extends State<MiniWindowView> {
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop) widget.onRestore();
     },
-    child: KeyboardControls(
-      child: Focus(
-        focusNode: _focus,
-        onKeyEvent: _key,
-        child: MouseRegion(
-          onEnter: (_) => setState(() => _hover = true),
-          onExit: (_) => setState(() => _hover = false),
-          child: ListenableBuilder(
-            listenable: _session,
-            builder: (context, _) => StreamBuilder<bool>(
-              stream: _session.player.stream.playing,
-              initialData: _session.player.state.playing,
-              builder: (context, snapshot) =>
-                  _body(context, playing: snapshot.data ?? false),
-            ),
-          ),
+    child: MouseRegion(
+      onEnter: _passthrough ? null : (_) => setState(() => _hover = true),
+      onExit: _passthrough ? null : (_) => setState(() => _hover = false),
+      child: ListenableBuilder(
+        listenable: _session,
+        builder: (context, _) => StreamBuilder<bool>(
+          stream: _session.player.stream.playing,
+          initialData: _session.player.state.playing,
+          builder: (context, snapshot) =>
+              _body(context, playing: snapshot.data ?? false),
         ),
       ),
     ),
@@ -152,18 +167,20 @@ class _MiniWindowViewState extends State<MiniWindowView> {
 
   Widget _bodyContent(BuildContext context, {required bool playing}) {
     final session = _session;
-    final visible = _hover || session.paused || _seekValue != null;
+    final visible =
+        !_passthrough && (_hover || session.paused || _seekValue != null);
     return Material(
       color: Colors.black,
       child: Stack(
         fit: StackFit.expand,
         children: [
           _video(widget.handle),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanStart: (_) => unawaited(windowManager.startDragging()),
-            onDoubleTap: widget.onRestore,
-          ),
+          if (!_passthrough)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (_) => unawaited(windowManager.startDragging()),
+              onDoubleTap: widget.onRestore,
+            ),
           if (session.loading || session.ready && session.stalled) _spinner,
           if (session.error != null)
             IgnorePointer(
@@ -174,15 +191,17 @@ class _MiniWindowViewState extends State<MiniWindowView> {
                 ),
               ),
             ),
-          IgnorePointer(
-            ignoring: !visible,
-            child: AnimatedOpacity(
-              opacity: visible ? 1 : 0,
-              duration: const Duration(milliseconds: 150),
-              child: _controls(context, playing: playing),
+          if (!_passthrough)
+            IgnorePointer(
+              ignoring: !visible,
+              child: AnimatedOpacity(
+                opacity: visible ? 1 : 0,
+                duration: const Duration(milliseconds: 150),
+                child: _controls(context, playing: playing),
+              ),
             ),
-          ),
-          if (defaultTargetPlatform == TargetPlatform.windows) ..._edges(),
+          if (!_passthrough && defaultTargetPlatform == TargetPlatform.windows)
+            ..._edges(),
         ],
       ),
     );
