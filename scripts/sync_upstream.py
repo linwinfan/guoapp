@@ -92,20 +92,23 @@ def repo_slug():
 
 
 def release_certificate(tag):
-    code, text = run(['gh', 'release', 'view', tag, '--repo', repo_slug(),
-                      '--json', 'assets', '--jq', '.assets[].name'], check=False)
-    if code != 0:
+    code, text = run(['gh', 'release', 'view', tag, '--repo', repo_slug(), '--json', 'assets',
+                      '--jq', '.assets[] | select(.name | endswith(".apk"))'
+                                ' | .name + "\\t" + .url'], check=False)
+    if code != 0 or not text.strip():
         return ''
-    names = [n for n in text.split() if n.endswith('.apk')]
-    if not names:
-        return ''
-    download = ROOT / 'dist' / 'sync-probe.apk'
+    name, url = text.strip().splitlines()[0].split('\t')
+    download = ROOT / 'dist' / 'sync-probe' / name
     download.parent.mkdir(parents=True, exist_ok=True)
-    code, _ = run(['gh', 'release', 'download', tag, '--repo', repo_slug(),
-                   '--pattern', names[0], '--clobber', '--dest', str(download.parent)], check=False)
-    if code != 0:
+    with open(download, 'wb') as handle:
+        result = subprocess.run(['gh', 'api', url, '-H', 'Accept: application/octet-stream'],
+                                cwd=ROOT, stdout=handle, stderr=subprocess.DEVNULL)
+    if result.returncode != 0:
         return ''
-    return certificate_of(download / names[0])
+    try:
+        return certificate_of(download)
+    finally:
+        download.unlink(missing_ok=True)
 
 
 def certificate_of(apk):
@@ -195,7 +198,7 @@ def main():
     if code != 0:
         run(['git', 'remote', 'add', UPSTREAM_REMOTE, UPSTREAM_URL])
 
-    code, _ = run(['git', 'fetch', '--tags', UPSTREAM_REMOTE])
+    code, _ = run(['git', 'fetch', '--no-tags', UPSTREAM_REMOTE])
     require(code == 0, 'FETCH', '拉取上游失败')
     run(['git', 'fetch', FORK_REMOTE], check=False)
 
