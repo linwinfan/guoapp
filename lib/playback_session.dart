@@ -35,15 +35,12 @@ Size? videoDisplaySize(VideoParams parameters) {
       : Size(width.toDouble(), height.toDouble());
 }
 
-bool _realTrackId(String id) => id != 'auto' && id != 'no';
-
 bool audioOnly(Tracks tracks) {
-  return tracks.audio.any((track) => _realTrackId(track.id)) &&
+  bool real(String id) => id != 'auto' && id != 'no';
+  return tracks.audio.any((track) => real(track.id)) &&
       !tracks.video.any(
         (track) =>
-            _realTrackId(track.id) &&
-            track.albumart != true &&
-            track.image != true,
+            real(track.id) && track.albumart != true && track.image != true,
       );
 }
 
@@ -138,10 +135,8 @@ class PlaybackSession extends ChangeNotifier {
     _subscriptions.clear();
     final size = videoDisplaySize(player.state.videoParams);
     if (size != null) _videoSize = size;
-    _audioDetected = audioOnly(player.state.tracks);
-    _hevcPending = false;
+    if (audioOnly(player.state.tracks)) _audioDetected = true;
     _buffering(player.state.buffering);
-
     final stream = player.stream;
     final queue = _queuePlayer;
     _subscriptions.addAll([
@@ -171,14 +166,9 @@ class PlaybackSession extends ChangeNotifier {
       for (final changes in [stream.duration, stream.buffer, stream.rate])
         changes.listen((_) => _sync()),
       stream.tracks.listen((tracks) {
-        final onlyAudio = audioOnly(tracks);
-        if (onlyAudio != _audioDetected) {
-          _audioDetected = onlyAudio;
-          _notify();
-        }
-        if (_canFallbackEngine && onlyAudio) {
-          unawaited(_fallbackUnsupportedVideo(_plan?.session ?? ''));
-        }
+        if (_audioDetected || !audioOnly(tracks)) return;
+        _audioDetected = true;
+        _notify();
       }),
       stream.videoParams.listen((parameters) {
         final size = videoDisplaySize(parameters);
@@ -355,10 +345,6 @@ class PlaybackSession extends ChangeNotifier {
 
   bool get _canFallbackEngine =>
       !_engineFellBack && _nativeFallback != null && _queuePlayer != null;
-
-  static const _hevcMimes = {'video/hevc', 'video/h265', 'video/hev1'};
-
-  bool _encodedFallback = false;
 
   String _mediaUrl(Player target, PlaybackPlan plan) =>
       target.platform is SeamlessQueuePlayer
@@ -664,11 +650,6 @@ class PlaybackSession extends ChangeNotifier {
       'error_target=${_diagnosticPlaybackTarget(target)} plan_target=$planned',
     );
     if (_canFallbackEngine) {
-      if (_hevcPending && !_encodedFallback) {
-        _encodedFallback = true;
-        _fallbackUnsupportedVideo(_plan?.session ?? '');
-        return;
-      }
       unawaited(_fallbackEngine('player_error'));
       return;
     }
@@ -1031,8 +1012,6 @@ class PlaybackSession extends ChangeNotifier {
     _error = null;
     _localFailure = false;
     _loginRequired = false;
-    _audioDetected = false;
-    _encodedFallback = false;
     _loadingMessage = switch (recovery) {
       PlaybackRecoveryAction.alternative => tr('正在切换备用线路'),
       PlaybackRecoveryAction.refresh => tr('正在重新获取播放地址'),
@@ -1386,34 +1365,6 @@ class PlaybackSession extends ChangeNotifier {
     final platform = target.platform;
     if (platform is! NativePlayer || !Platform.isIOS) return;
     await platform.setProperty('aid', enabled ? 'auto' : 'no');
-  }
-
-  bool _hevcPending = false;
-
-  Future<void> _fallbackUnsupportedVideo(String session) async {
-    if (_hevcPending || _engineFellBack || _closed) return;
-    _hevcPending = true;
-    if (!await _probeHevcVideo(session)) return;
-    if (_closed || _engineFellBack) return;
-    DiaryService.add('[Play] 视频轨为 HEVC 且设备不支持，改用 mpv 重新打开同一线路');
-    await _fallbackEngine('video_unsupported');
-  }
-
-  Future<bool> _probeHevcVideo(String session) async {
-    final queue = _queuePlayer;
-    if (queue == null) return false;
-    final Map<String, Object?> info;
-    try {
-      final value = await queue.videoDiagnostics();
-      if (value == null) return false;
-      info = value;
-    } catch (_) {
-      return false;
-    }
-    if (_closed || _plan?.session != session || _engineFellBack) return false;
-    final video = '${info['videoCodec'] ?? ''}';
-    final audio = '${info['audioCodec'] ?? ''}';
-    return audio != 'none' && _hevcMimes.contains(video);
   }
 
   Future<void> _fallbackEngine(String reason) async {
