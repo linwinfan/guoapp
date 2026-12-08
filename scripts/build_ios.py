@@ -116,24 +116,34 @@ def main():
     if not flutter or not shutil.which('pod'):
         raise SystemExit('请安装 Flutter 和 CocoaPods。')
     run([flutter, 'pub', 'get', '--enforce-lockfile'])
+    run([sys.executable, str(root / 'native/darwin_mpv/build.py'), '--platform', 'ios'])
+    if options.simulator:
+        run([sys.executable, str(root / 'native/darwin_mpv/build.py'),
+             '--platform', 'iossimulator', '--arch', 'universal'])
     run(['pod', 'install'], cwd=root / 'ios')
-    run([sys.executable, str(root / 'native/ios_mpv/build.py')])
     output = root / 'dist' / 'ios'
     output.mkdir(parents=True, exist_ok=True)
     version = re.search(r'^version:\s*(\S+)', (root / 'pubspec.yaml').read_text(), re.MULTILINE).group(1)
+    package_version = version + app.package_version_suffix
+    flutter_arguments = list(app.flutter_arguments)
+    build_number = os.environ.get('PACKAGE_BUILD_NUMBER', '').strip()
+    if build_number:
+        if not build_number.isdigit():
+            raise SystemExit('PACKAGE_BUILD_NUMBER 必须是数字。')
+        flutter_arguments.append('--build-number=' + build_number)
     artifacts = []
     if options.export_options:
         config = options.export_options.expanduser().resolve()
         if not config.is_file():
             raise SystemExit('ExportOptions.plist 不存在。')
-        run([flutter, 'build', 'ipa', '--release', '--no-pub', '--export-options-plist', str(config), *app.flutter_arguments])
+        run([flutter, 'build', 'ipa', '--release', '--no-pub', '--export-options-plist', str(config), *flutter_arguments])
         for package in (root / 'build' / 'ios' / 'ipa').glob('*.ipa'):
-            destination = output / f'{app.slug}-{version}-ios.ipa'
+            destination = output / f'{app.slug}-{package_version}-ios.ipa'
             validate_package(package, 'Payload/Runner.app')
             shutil.copy2(package, destination)
             artifacts.append(destination)
     else:
-        run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub', *app.flutter_arguments])
+        run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub', *flutter_arguments])
         application = root / 'build' / 'ios' / 'iphoneos' / 'Runner.app'
         validate_unsigned_application(application)
         symbols = subprocess.check_output(['xcrun', 'nm', '-gU', str(application / 'Runner')], text=True)
@@ -145,7 +155,7 @@ def main():
             shutil.rmtree(payload)
         payload.mkdir(parents=True)
         shutil.copytree(application, payload / application.name, symlinks=True)
-        ipa = output / f'{app.slug}-{version}-ios-unsigned.ipa'
+        ipa = output / f'{app.slug}-{package_version}-ios-unsigned.ipa'
         if ipa.exists():
             ipa.unlink()
         run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', str(payload), str(ipa)])

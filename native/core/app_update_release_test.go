@@ -15,7 +15,7 @@ import (
 )
 
 func TestNativeReleaseTagAndAssetAddress(t *testing.T) {
-	if tag := nativeReleaseTag("2.0.6+118"); tag != "app-v2.0.6-118" {
+	if tag := nativeReleaseTag("2.0.6+118", ""); tag != "app-v2.0.6-118" {
 		t.Fatalf("发布标签错误：%s", tag)
 	}
 	base := "https://github.com/guo/guoapp"

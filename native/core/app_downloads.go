@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,12 @@ import (
 	"strconv"
 	"sync"
 	"time"
+)
+
+const (
+	nativeDownloadIndexVersion = 2
+	nativeDownloadIndexMaxSize = 64 << 20
+	nativeDownloadMaxPending   = 5000
 )
 
 var errNativeLocalFile = errors.New("本地文件缺失或不完整，请重新下载或选择在线播放")
@@ -50,26 +57,150 @@ type nativeDownloadRecord struct {
 	Output string `json:"output,omitempty"`
 }
 
+type nativeDownloadIndexEntry struct {
+	nativeDownloadRecord
+	Drama   *LibraryDrama `json:"drama,omitempty"`
+	DramaID string        `json:"dramaId"`
+}
+
+type nativeDownloadIndex struct {
+	Version int                         `json:"version"`
+	Dramas  map[string]LibraryDrama     `json:"dramas"`
+	Records []*nativeDownloadIndexEntry `json:"records"`
+}
+
+func encodeNativeDownloadIndex(jobs map[string]*nativeDownloadRecord) ([]byte, error) {
+	records := make([]*nativeDownloadRecord, 0, len(jobs))
+	for _, job := range jobs {
+		records = append(records, job)
+	}
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].Created == records[j].Created {
+			return records[i].ID < records[j].ID
+		}
+		return records[i].Created < records[j].Created
+	})
+	dramas := make(map[string]LibraryDrama)
+	entries := make([]*nativeDownloadIndexEntry, 0, len(records))
+	for _, job := range records {
+		drama := job.Drama
+		if existing, ok := dramas[drama.ID]; ok {
+			dramas[drama.ID] = MergeNativeDrama(existing, drama)
+		} else {
+			dramas[drama.ID] = drama
+		}
+		entries = append(entries, &nativeDownloadIndexEntry{
+			nativeDownloadRecord: *job,
+			DramaID:              drama.ID,
+		})
+	}
+	return json.Marshal(nativeDownloadIndex{
+		Version: nativeDownloadIndexVersion,
+		Dramas:  dramas,
+		Records: entries,
+	})
+}
+
+func decodeNativeDownloadIndex(data []byte) ([]*nativeDownloadRecord, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, errors.New("下载记录无法解析，原文件已保留")
+	}
+	if trimmed[0] == '[' {
+		var records []*nativeDownloadRecord
+		if json.Unmarshal(trimmed, &records) != nil || records == nil {
+			return nil, errors.New("下载记录无法解析，原文件已保留")
+		}
+		return records, nil
+	}
+	if trimmed[0] != '{' {
+		return nil, errors.New("下载记录无法解析，原文件已保留")
+	}
+	var index nativeDownloadIndex
+	if json.Unmarshal(trimmed, &index) != nil || index.Version != nativeDownloadIndexVersion || index.Dramas == nil || index.Records == nil {
+		return nil, errors.New("下载记录无法解析，原文件已保留")
+	}
+	records := make([]*nativeDownloadRecord, 0, len(index.Records))
+	for _, entry := range index.Records {
+		if entry == nil || entry.DramaID == "" {
+			return nil, errors.New("下载记录条目无效，原索引和文件已保留")
+		}
+		drama, ok := index.Dramas[entry.DramaID]
+		if !ok || drama.ID != entry.DramaID {
+			return nil, errors.New("下载记录条目无效，原索引和文件已保留")
+		}
+		record := entry.nativeDownloadRecord
+		record.Drama = drama
+		records = append(records, &record)
+	}
+	return records, nil
+}
+
 type nativeDownloadResult struct {
 	file    string
 	key     string
 	quality int
 }
 
+type providerRegistryStamp struct {
+	count int
+	hash  uint64
+}
+
+func currentProviderRegistryStamp() providerRegistryStamp {
+	providerRegistry.RLock()
+	defer providerRegistry.RUnlock()
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	hash := uint64(offset64)
+	for _, id := range providerRegistry.order {
+		for i := 0; i < len(id); i++ {
+			hash ^= uint64(id[i])
+			hash *= prime64
+		}
+		hash ^= 0xff
+		hash *= prime64
+		var active uint64
+		if _, ok := providerRegistry.descriptors[id]; ok {
+			active = 1
+		}
+		hash ^= active
+		hash *= prime64
+		hash ^= providerRegistry.revisions[id]
+		hash *= prime64
+	}
+	return providerRegistryStamp{count: len(providerRegistry.descriptors), hash: hash}
+}
+
 type nativeDownloads struct {
-	mu          sync.Mutex
-	root        string
-	engine      *nativeEngine
-	jobs        map[string]*nativeDownloadRecord
-	active      map[string]context.CancelFunc
-	converting  map[string]bool
-	moving      bool
-	loadErr     error
-	workers     sync.WaitGroup
-	lastSaved   time.Time
-	concurrency int
-	bySource    bool
-	resolve     func(context.Context, nativeDownloadJob) (ProviderMedia, error)
+	mu            sync.Mutex
+	root          string
+	engine        *nativeEngine
+	jobs          map[string]*nativeDownloadRecord
+	active        map[string]context.CancelFunc
+	converting    map[string]bool
+	moving        bool
+	loadErr       error
+	workers       sync.WaitGroup
+	lastSaved     time.Time
+	concurrency   int
+	bySource      bool
+	resolve       func(context.Context, nativeDownloadJob) (ProviderMedia, error)
+	version       uint64
+	cachedValid   bool
+	cachedVersion uint64
+	cachedSources providerRegistryStamp
+	cachedData    []byte
+	cachedFP      string
+}
+
+func (manager *nativeDownloads) invalidateSnapshotLocked() {
+	manager.version++
+	manager.cachedValid = false
+	manager.cachedData = nil
+	manager.cachedFP = ""
 }
 
 func nativeDownloadID(drama string, episode int) string {
@@ -77,10 +208,10 @@ func nativeDownloadID(drama string, episode int) string {
 	return hex.EncodeToString(hash[:16])
 }
 
-func (manager *nativeDownloads) unarchivedCountLocked() int {
+func (manager *nativeDownloads) pendingCountLocked() int {
 	count := 0
 	for _, job := range manager.jobs {
-		if !job.Archived {
+		if job.State != "completed" && job.State != "removing" {
 			count++
 		}
 	}
@@ -109,13 +240,16 @@ func (manager *nativeDownloads) load() error {
 	if os.IsNotExist(err) {
 		return nil
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 32<<20 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > nativeDownloadIndexMaxSize {
 		return errors.New("无法读取下载记录，原文件已保留")
 	}
 	data, err := os.ReadFile(path)
-	var records []*nativeDownloadRecord
-	if err != nil || json.Unmarshal(data, &records) != nil || records == nil {
+	if err != nil {
 		return errors.New("下载记录无法解析，原文件已保留")
+	}
+	records, err := decodeNativeDownloadIndex(data)
+	if err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	for _, record := range records {
@@ -138,6 +272,7 @@ func (manager *nativeDownloads) load() error {
 			return errors.New("下载记录状态无效，原索引和文件已保留")
 		}
 	}
+	manager.invalidateSnapshotLocked()
 	for _, record := range records {
 		record.Drama = migrateNativeDrama(record.Drama)
 		if !nativeDownloadAvailable(record.nativeDownloadJob) {
@@ -189,16 +324,12 @@ func (manager *nativeDownloads) saveLocked() error {
 	if manager.loadErr != nil {
 		return manager.loadErr
 	}
-	records := make([]nativeDownloadRecord, 0, len(manager.jobs))
-	for _, job := range manager.jobs {
-		records = append(records, *job)
-	}
-	sort.Slice(records, func(i, j int) bool { return records[i].Created < records[j].Created })
-	data, err := json.Marshal(records)
+	manager.invalidateSnapshotLocked()
+	data, err := encodeNativeDownloadIndex(manager.jobs)
 	if err != nil {
 		return err
 	}
-	if len(data) > 32<<20 {
+	if len(data) > nativeDownloadIndexMaxSize {
 		return errors.New("下载记录超过保存上限，原索引已保留")
 	}
 	if err = nativeDownloadWrite(filepath.Join(manager.root, "index.json"), data); err != nil {
@@ -208,9 +339,16 @@ func (manager *nativeDownloads) saveLocked() error {
 	return nil
 }
 
-func (manager *nativeDownloads) snapshot() ([]nativeDownloadJob, error) {
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
+func sortNativeDownloadJobs(jobs []nativeDownloadJob) {
+	sort.Slice(jobs, func(i, j int) bool {
+		if jobs[i].Created == jobs[j].Created {
+			return jobs[i].Index < jobs[j].Index
+		}
+		return jobs[i].Created > jobs[j].Created
+	})
+}
+
+func (manager *nativeDownloads) snapshotLocked() ([]nativeDownloadJob, error) {
 	if manager.loadErr != nil {
 		return nil, manager.loadErr
 	}
@@ -220,26 +358,59 @@ func (manager *nativeDownloads) snapshot() ([]nativeDownloadJob, error) {
 			jobs = append(jobs, record.nativeDownloadJob)
 		}
 	}
-	sort.Slice(jobs, func(i, j int) bool {
-		if jobs[i].Created == jobs[j].Created {
-			return jobs[i].Index < jobs[j].Index
-		}
-		return jobs[i].Created > jobs[j].Created
-	})
+	return jobs, nil
+}
+
+func (manager *nativeDownloads) snapshot() ([]nativeDownloadJob, error) {
+	manager.mu.Lock()
+	jobs, err := manager.snapshotLocked()
+	manager.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	sortNativeDownloadJobs(jobs)
 	return jobs, nil
 }
 
 func (manager *nativeDownloads) snapshotSince(since string) (map[string]any, error) {
-	jobs, err := manager.snapshot()
+	manager.mu.Lock()
+	if manager.loadErr != nil {
+		err := manager.loadErr
+		manager.mu.Unlock()
+		return nil, err
+	}
+	sources := currentProviderRegistryStamp()
+	if manager.cachedValid && manager.cachedVersion == manager.version && manager.cachedSources == sources {
+		fingerprint := manager.cachedFP
+		data := manager.cachedData
+		manager.mu.Unlock()
+		if since == fingerprint {
+			return map[string]any{"fingerprint": fingerprint}, nil
+		}
+		return map[string]any{"jobs": json.RawMessage(data), "fingerprint": fingerprint}, nil
+	}
+	version := manager.version
+	jobs, err := manager.snapshotLocked()
+	manager.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
+	sortNativeDownloadJobs(jobs)
 	data, err := json.Marshal(jobs)
 	if err != nil {
 		return nil, err
 	}
 	hash := sha256.Sum256(data)
 	fingerprint := hex.EncodeToString(hash[:8])
+	manager.mu.Lock()
+	if manager.loadErr == nil && manager.version == version && currentProviderRegistryStamp() == sources {
+		manager.cachedValid = true
+		manager.cachedVersion = version
+		manager.cachedSources = sources
+		manager.cachedData = data
+		manager.cachedFP = fingerprint
+	}
+	manager.mu.Unlock()
 	if since == fingerprint {
 		return map[string]any{"fingerprint": fingerprint}, nil
 	}
@@ -275,7 +446,7 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 	added := []string{}
 	previous := map[string]nativeDownloadRecord{}
 	repaired := 0
-	tasks := manager.unarchivedCountLocked()
+	pending := manager.pendingCountLocked()
 	rollback := func() {
 		for id, old := range previous {
 			*manager.jobs[id] = old
@@ -298,12 +469,12 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 				existing.Drama = MergeNativeDrama(existing.Drama, input.Drama)
 			}
 			if input.Force && (existing.State == "failed" || existing.State == "completed" && !manager.localFilesValid(*existing)) {
-				if existing.Archived {
-					if tasks >= 5000 {
+				if existing.State == "completed" {
+					if pending >= nativeDownloadMaxPending {
 						rollback()
-						return 0, errors.New("下载任务已满，请先清理已完成任务")
+						return 0, errors.New("下载队列已满，请先等待完成或清理未完成任务")
 					}
-					tasks++
+					pending++
 				}
 				repaired++
 				existing.Chapter, existing.Quality = entry.Chapter, input.Quality
@@ -311,9 +482,9 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 			}
 			continue
 		}
-		if tasks >= 5000 {
+		if pending >= nativeDownloadMaxPending {
 			rollback()
-			return 0, errors.New("下载记录已满，请清理不再需要的任务")
+			return 0, errors.New("下载队列已满，请先等待完成或清理未完成任务")
 		}
 		manager.jobs[id] = &nativeDownloadRecord{nativeDownloadJob: nativeDownloadJob{
 			ID: id, Drama: input.Drama, Chapter: entry.Chapter, Index: entry.Index,
@@ -322,7 +493,7 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 			manager.jobs[id].Folder = input.Drama.Source + "/" + id
 		}
 		added = append(added, id)
-		tasks++
+		pending++
 	}
 	if err := manager.saveLocked(); err != nil {
 		rollback()
@@ -373,9 +544,6 @@ func (manager *nativeDownloads) control(id, action string) error {
 		case "archive", "restore":
 			if job.State != "completed" {
 				return errors.New("只能清理已完成的下载任务，未完成的分集请先暂停或取消")
-			}
-			if action == "restore" && job.Archived && manager.unarchivedCountLocked() >= 5000 {
-				return errors.New("下载任务已满，请先清理其他已完成任务；视频仍保留")
 			}
 			job.Archived = action == "archive"
 		case "pause":
@@ -463,7 +631,11 @@ func (manager *nativeDownloads) progress(id string, downloaded, total int64, pro
 	if job == nil || job.State != "downloading" {
 		return
 	}
-	job.Bytes, job.Total, job.Progress = downloaded, total, max(0, min(progress, 1))
+	clamped := max(0, min(progress, 1))
+	if job.Bytes != downloaded || job.Total != total || job.Progress != clamped {
+		job.Bytes, job.Total, job.Progress = downloaded, total, clamped
+		manager.invalidateSnapshotLocked()
+	}
 	if time.Since(manager.lastSaved) >= time.Second {
 		_ = manager.saveLocked()
 	}

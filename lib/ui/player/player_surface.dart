@@ -76,6 +76,11 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   Timer? _closeTimer;
   Timer? _tapTimer;
   Timer? _streakTimer;
+  int? _primaryPointer;
+  Offset? _primaryDown;
+  int? _secondaryPointer;
+  Offset? _secondaryDown;
+  Offset? _lastDesktopTap;
   int _streak = 0;
   int _streakTaps = 0;
   bool _holding = false;
@@ -275,6 +280,82 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     widget.onPointerDown?.call(event);
   }
 
+  void _desktopPointerDown(PointerDownEvent event) {
+    _pointerDown(event);
+    if (event.buttons == kPrimaryMouseButton) {
+      _primaryPointer = event.pointer;
+      _primaryDown = event.position;
+    } else if (event.buttons == kSecondaryMouseButton) {
+      _secondaryPointer = event.pointer;
+      _secondaryDown = event.position;
+    }
+  }
+
+  void _desktopPointerMove(PointerMoveEvent event) {
+    if (event.pointer == _primaryPointer &&
+        _primaryDown != null &&
+        (event.position - _primaryDown!).distance > kTouchSlop) {
+      _primaryPointer = null;
+      _primaryDown = null;
+    }
+    if (event.pointer == _secondaryPointer &&
+        _secondaryDown != null &&
+        (event.position - _secondaryDown!).distance > kTouchSlop) {
+      _secondaryPointer = null;
+      _secondaryDown = null;
+    }
+  }
+
+  void _desktopPointerUp(PointerUpEvent event) {
+    if (event.pointer == _primaryPointer) {
+      final down = _primaryDown;
+      _primaryPointer = null;
+      _primaryDown = null;
+      if (down == null || (event.position - down).distance > kTouchSlop) {
+        return;
+      }
+      if ((_tapTimer?.isActive ?? false) &&
+          _lastDesktopTap != null &&
+          (event.position - _lastDesktopTap!).distance <= kDoubleTapSlop) {
+        _tapTimer!.cancel();
+        _lastDesktopTap = null;
+        widget.onFullscreen();
+        return;
+      }
+      _lastDesktopTap = event.position;
+      _tapTimer?.cancel();
+      _tapTimer = Timer(kDoubleTapTimeout, () {
+        _lastDesktopTap = null;
+        if (!mounted) return;
+        widget.onSurface();
+        _session.togglePlayback();
+      });
+      return;
+    }
+    if (event.pointer == _secondaryPointer) {
+      final down = _secondaryDown;
+      _secondaryPointer = null;
+      _secondaryDown = null;
+      if (down == null ||
+          widget.fullscreen ||
+          (event.position - down).distance > kTouchSlop) {
+        return;
+      }
+      widget.onWide();
+    }
+  }
+
+  void _desktopPointerCancel(PointerCancelEvent event) {
+    if (event.pointer == _primaryPointer) {
+      _primaryPointer = null;
+      _primaryDown = null;
+    }
+    if (event.pointer == _secondaryPointer) {
+      _secondaryPointer = null;
+      _secondaryDown = null;
+    }
+  }
+
   void _startStreak(int side) {
     final duration = _session.player.state.duration;
     if (!_session.ready || duration <= Duration.zero) return;
@@ -358,11 +439,13 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            PlayerVideo(
-              key: ValueKey(_session.player),
-              handle: widget.handle,
-              player: _session.player,
-              fit: _session.videoFit,
+            RepaintBoundary(
+              child: PlayerVideo(
+                key: ValueKey(_session.player),
+                handle: widget.handle,
+                player: _session.player,
+                fit: _session.videoFit,
+              ),
             ),
             DanmakuOverlay(
               controller: _session.danmaku,
@@ -395,17 +478,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               )
             else
               Listener(
+                behavior: HitTestBehavior.opaque,
                 onPointerSignal: _wheel,
-                onPointerDown: _pointerDown,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    widget.onSurface();
-                    _session.togglePlayback();
-                  },
-                  onDoubleTap: widget.onFullscreen,
-                  onSecondaryTap: widget.fullscreen ? null : widget.onWide,
-                ),
+                onPointerDown: _desktopPointerDown,
+                onPointerMove: _desktopPointerMove,
+                onPointerUp: _desktopPointerUp,
+                onPointerCancel: _desktopPointerCancel,
               ),
             FadePresence(
               duration: Motion.medium,
@@ -415,23 +493,43 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                     )
                   : null,
             ),
+            FadePresence(
+              duration: Motion.medium,
+              child: _session.loading
+                  ? PlaybackLoading(session: _session)
+                  : null,
+            ),
+            FadePresence(
+              duration: Motion.medium,
+              child: switch (_session.error) {
+                final error? => PlaybackFailure(
+                  session: _session,
+                  error: error,
+                ),
+                null => null,
+              },
+            ),
             _pausedMark(_session.ready && _session.paused),
             FadePresence(
               scaleFrom: .9,
               child: _streak != 0 ? _streakBadge() : null,
             ),
-            IgnorePointer(
-              ignoring: !visible,
-              child: ExcludeFocus(
-                excluding: !visible,
-                child: AnimatedOpacity(
-                  opacity: visible ? 1 : 0,
-                  duration: state.playing
-                      ? const Duration(milliseconds: 180)
-                      : Duration.zero,
-                  child: Listener(
-                    onPointerDown: widget.touch ? (_) => _scheduleHide() : null,
-                    child: _controls(context),
+            RepaintBoundary(
+              child: IgnorePointer(
+                ignoring: !visible,
+                child: ExcludeFocus(
+                  excluding: !visible,
+                  child: AnimatedOpacity(
+                    opacity: visible ? 1 : 0,
+                    duration: state.playing
+                        ? const Duration(milliseconds: 180)
+                        : Duration.zero,
+                    child: Listener(
+                      onPointerDown: widget.touch
+                          ? (_) => _scheduleHide()
+                          : null,
+                      child: _controls(context, visible),
+                    ),
                   ),
                 ),
               ),
@@ -475,22 +573,6 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               ),
             _hint(),
             if (_session.saveWarning case final warning?) _saveWarning(warning),
-            FadePresence(
-              duration: Motion.medium,
-              child: _session.loading
-                  ? PlaybackLoading(session: _session)
-                  : null,
-            ),
-            FadePresence(
-              duration: Motion.medium,
-              child: switch (_session.error) {
-                final error? => PlaybackFailure(
-                  session: _session,
-                  error: error,
-                ),
-                null => null,
-              },
-            ),
             PlayerLockOverlay(
               locked: locked,
               alignments: [Alignment.centerLeft, Alignment.centerRight],
@@ -575,7 +657,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     );
   }
 
-  Widget _controls(BuildContext context) {
+  Widget _controls(BuildContext context, bool visible) {
     final state = _session.player.state;
     final duration = state.duration;
     final max = duration.inMilliseconds > 0
@@ -688,9 +770,13 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                 spacing: 12,
                 children: [
                   if (_session.preferences.showNetworkSpeed)
-                    NetworkSpeedText(session: _session, style: _statusStyle),
+                    NetworkSpeedText(
+                      session: _session,
+                      active: visible,
+                      style: _statusStyle,
+                    ),
                   if (_session.preferences.showClock)
-                    const ClockText(style: _statusStyle),
+                    ClockText(style: _statusStyle, active: visible),
                 ],
               ),
             ),
@@ -766,7 +852,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     final showFit = !_session.audio && fits(_iconSlot);
     final showMiniWindow = widget.onMiniWindow != null && fits(_iconSlot);
     final showSleep = fits(_iconSlot);
-    final showBackground = MediaControls.supported && fits(_iconSlot);
+    final showBackground =
+        MediaControls.backgroundToggleSupported && fits(_iconSlot);
     final showCast = castSupported && fits(_iconSlot);
     return Row(
       children: [
@@ -1165,10 +1252,14 @@ class PlaybackProgressBuilder extends StatefulWidget {
     required this.player,
     required this.builder,
     this.active = true,
+    this.listenBuffer = true,
+    this.minInterval = Duration.zero,
   });
   final Player player;
   final WidgetBuilder builder;
   final bool active;
+  final bool listenBuffer;
+  final Duration minInterval;
 
   @override
   State<PlaybackProgressBuilder> createState() =>
@@ -1177,6 +1268,7 @@ class PlaybackProgressBuilder extends StatefulWidget {
 
 class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
   final List<StreamSubscription<Duration>> _subscriptions = [];
+  final Stopwatch _throttle = Stopwatch();
 
   @override
   void initState() {
@@ -1188,8 +1280,13 @@ class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
   void didUpdateWidget(PlaybackProgressBuilder oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.player, widget.player) ||
-        oldWidget.active != widget.active) {
+        oldWidget.active != widget.active ||
+        oldWidget.listenBuffer != widget.listenBuffer) {
       _listen();
+    } else if (oldWidget.minInterval != widget.minInterval) {
+      _throttle
+        ..stop()
+        ..reset();
     }
   }
 
@@ -1203,16 +1300,31 @@ class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
     _cancel();
     if (!widget.active) return;
     final stream = widget.player.stream;
-    for (final changes in [stream.position, stream.buffer]) {
-      _subscriptions.add(
-        changes.listen((_) {
-          if (mounted) setState(() {});
-        }),
-      );
+    final streams = [
+      stream.position,
+      if (widget.listenBuffer) stream.buffer,
+    ];
+    for (final changes in streams) {
+      _subscriptions.add(changes.listen(_onProgress));
     }
   }
 
+  void _onProgress(Duration _) {
+    if (!mounted) return;
+    final interval = widget.minInterval;
+    if (interval > Duration.zero) {
+      if (_throttle.isRunning && _throttle.elapsed < interval) return;
+      _throttle
+        ..reset()
+        ..start();
+    }
+    setState(() {});
+  }
+
   void _cancel() {
+    _throttle
+      ..stop()
+      ..reset();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }

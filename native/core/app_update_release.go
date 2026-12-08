@@ -304,10 +304,6 @@ func nativeUpdateMirrorCandidates(address string) []nativeUpdateMirror {
 	return candidates
 }
 
-func nativeReleaseTag(version string) string {
-	return "app-v" + strings.ReplaceAll(version, "+", "-")
-}
-
 func nativeUpdateChannel() string {
 	switch runtime.GOOS {
 	case "android":
@@ -350,7 +346,7 @@ func nativeReleaseManifestAddress(base string) string {
 }
 
 func nativeReleaseAssetAddress(base, version, file string) string {
-	return base + "/releases/download/" + nativeReleaseTag(version) + "/" + url.PathEscape(file)
+	return base + "/releases/download/" + nativeReleaseTag(version, "") + "/" + url.PathEscape(file)
 }
 
 func nativeReleaseAssetURLAllowed(base, address string) bool {
@@ -460,13 +456,21 @@ func (engine *nativeEngine) checkReleaseUpdate(ctx context.Context, version stri
 	}
 	channel := nativeUpdateChannel()
 	_, updatable := manifest.asset(channel)
+	releaseURL := base + "/releases/tag/" + nativeReleaseTag(manifest.Version, "")
 	return nativeUpdate{
-		Available: true,
-		Version:   manifest.Version,
-		URL:       base + "/releases/tag/" + nativeReleaseTag(manifest.Version),
-		Channel:   channel,
-		Notes:     manifest.Notes,
-		Updatable: updatable,
+		Available:   true,
+		Version:     manifest.Version,
+		URL:         releaseURL,
+		Channel:     channel,
+		Notes:       manifest.Notes,
+		Updatable:   updatable,
+		DownloadURL: nativeReleaseDownloadURL(
+			manifest.Version,
+			releaseURL,
+			runtime.GOOS,
+			runtime.GOARCH,
+			isPortableWindows(),
+		),
 	}, nil
 }
 

@@ -122,6 +122,7 @@ const englishTexts = <String, String>{
   '第{0}{1}已上线': 'Season {0} is out',
   '更新{0}季': '{0} new seasons',
   '系列剧提醒无效': 'Invalid series reminder',
+  '系列目录无效': 'Invalid series catalog',
   '追剧状态无效': 'Invalid follow state',
   '追剧检查记录无效': 'Invalid follow check record',
   '页面不存在': 'Page not found',
@@ -177,11 +178,7 @@ const englishTexts = <String, String>{
   '密码输入过于频繁，请稍后再试': 'Too many password attempts. Try again later',
   '密码不正确': 'Incorrect password',
   '用户名需要 1 至 40 个字符': 'Username must be 1 to 40 characters',
-  '请先为管理员设置密码，再创建或修改其他用户':
-      'Set an admin password before creating or editing other users',
   '最多支持 20 个本地用户': 'Up to 20 local users are supported',
-  '存在其他用户时不能取消管理员密码':
-      'The admin password can\'t be removed while other users exist',
   '密码需要 6 至 128 个字符': 'Password must be 6 to 128 characters',
   '不能删除管理员': 'The admin can\'t be deleted',
   '备份超过 8 MiB 保存上限，请先整理记录；尚未写出备份文件':
@@ -322,6 +319,8 @@ const englishTexts = <String, String>{
   '继续播放 · 第 {0} 集': 'Continue · Episode {0}',
   '立即播放': 'Play now',
   '剧集信息暂时不可用': 'Drama info is unavailable right now',
+  '剧集已下架或不存在': 'This drama has been taken down or does not exist',
+  '该剧集可能已被下架或删除。': 'This drama may have been taken down or removed.',
   '暂时没有可播放的集数': 'No playable episodes yet',
   '可以更新剧集信息后重试。': 'Update the drama info and try again.',
   '重试': 'Retry',
@@ -482,7 +481,13 @@ const englishTexts = <String, String>{
   '管理站源': 'Manage sources',
   '未能切换站源，请重试': 'Couldn\'t switch sources. Please try again',
   '取消追剧 {0} 部？': 'Unfollow {0} dramas?',
+  '取消追剧该系列（共 {0} 季）？': 'Unfollow this series ({0} seasons)?',
+  '取消追剧 {0} 项（共 {1} 季）？': 'Unfollow {0} items ({1} seasons)?',
+  '将取消所选系列中全部已追季，观看记录会保留。':
+      'All followed seasons in the selected series will be unfollowed. Watch history will be kept.',
   '观看记录会保留。': 'Watch history will be kept.',
+  '在看第{0}季': 'Watching S{0}',
+  '共{0}季': '{0} seasons',
   '取消追剧': 'Unfollow',
   '搜索追剧': 'Search follows',
   '有更新': 'Updated',
@@ -602,6 +607,19 @@ const englishTexts = <String, String>{
   '内容分级': 'Content rating',
   '非限制级': 'Unrestricted',
   '可访问的域名': 'Accessible domains',
+  '动态域名': 'Dynamic domains',
+  '当前动态域名': 'Active dynamic domains',
+  '尚未获取': 'Not resolved yet',
+  '由 {0} 动态发现的 {1} 公网域名（最多 {2} 个）':
+      'Public {1} domains discovered from {0} (up to {2})',
+  '由 {0} 动态发现的 {1} 公网域名及子域名（最多 {2} 个）':
+      'Public {1} domains and subdomains discovered from {0} (up to {2})',
+  '模块可自行注册任意 {0} 公网域名（最多 {1} 个），请仅安装信任来源的模块':
+      'Module can register any public {0} domain (up to {1}). Only install from trusted sources',
+  '模块可自行注册任意 {0} 公网域名及子域名（最多 {1} 个），请仅安装信任来源的模块':
+      'Module can register any public {0} domain and its subdomains (up to {1}). Only install from trusted sources',
+  '注意：该模块支持账号登录，账号凭证可能发往动态域名':
+      'Warning: This module supports account login; credentials may be sent to dynamic domains',
   '无': 'None',
   '提供的功能': 'Features',
   '目录、详情和播放': 'Catalog, details and playback',
@@ -703,6 +721,14 @@ const englishTexts = <String, String>{
   '后台播放': 'Background playback',
   '离开应用或锁屏后继续播放': 'Keep playing after leaving the app or locking the screen',
   '最小化后继续播放': 'Keep playing when minimized',
+  '退出播放页后继续播放': 'Keep playing after leaving player',
+  '播放中返回主界面时保持音频播放，在底部显示控制条':
+      'Keep audio playing when returning to the main screen, with a mini control bar at the bottom',
+  '播放中返回主界面时继续播放': 'Keep playing when returning to the main screen',
+  '播放失败': 'Playback failed',
+  '正在加载 · {0}': 'Loading · {0}',
+  '已暂停 · {0}': 'Paused · {0}',
+  '停止播放': 'Stop playback',
   '播完本集': 'End of episode',
   '{0} 分钟': '{0} min',
   '定时停止 · 本集播完后暂停': 'Sleep timer · pause after this episode',
@@ -918,6 +944,9 @@ const englishTexts = <String, String>{
   '预开下一集': 'Preopen next episode',
   '提前打开下一集的播放器，切集无需等待':
       'Opens the next episode\'s player in advance so switching is instant',
+  '过滤 HLS 插播广告': 'Filter HLS mid-roll ads',
+  '播放和下载时跳过 m3u8 中的插播广告切片；如个别视频缺段可关闭，下次打开或新建下载时生效':
+      'Skips inserted ad segments in m3u8 playlists during playback and downloads. Turn off if a video is missing scenes; takes effect next time a video opens or downloads',
   '横屏视频也使用竖屏样式': 'Portrait style for landscape videos',
   '竖屏观看横屏视频时画面居中，上下滑动切集，点选集右边的按钮进入全屏':
       'Landscape videos are centered in portrait mode; swipe up or down to switch episodes, and tap the button next to Episodes for fullscreen',
@@ -1123,6 +1152,11 @@ const englishTexts = <String, String>{
   '不再提醒': 'Don\'t remind',
   '忽略此版本': 'Ignore this version',
   '忽略': 'Ignore',
+  '加速下载': 'Mirror download',
+  'GitHub 发布页': 'GitHub release',
+  '正在选择可用镜像…': 'Finding an available mirror…',
+  '镜像暂不可用，已改为打开 GitHub 发布页':
+      'Mirrors are temporarily unavailable; opening GitHub release instead',
   '正在验证…': 'Verifying…',
   '选择用户': 'Choose user',
   '本地记录已锁定': 'Local records locked',
@@ -1138,8 +1172,6 @@ const englishTexts = <String, String>{
       'Without a password, switching to this user needs no verification',
   '新密码': 'New password',
   '留空保留原密码': 'Leave blank to keep the current password',
-  '设置密码': 'Set password',
-  '设置后才能添加其他用户': 'Required before adding other users',
   '至少 6 位': 'At least 6 characters',
   '再次输入密码': 'Re-enter password',
   '用户名': 'Username',
@@ -1155,8 +1187,8 @@ const englishTexts = <String, String>{
   '允许下载': 'Allow downloads',
   '可下载和管理本机视频；关闭后仅在线观看，下载入口置灰':
       'Can download and manage videos on this device; when off, online only and download options are disabled',
-  '管理员可以访问全部站源和功能。存在其他用户时不能取消管理员密码。':
-      'The admin can access all sources and features. The admin password can\'t be removed while other users exist.',
+  '管理员可以访问全部站源和功能；如需限制其他用户切回管理员，可为管理员设置密码。':
+      'The admin can access all sources and features. Set an admin password if you want to prevent other users from switching back.',
   '删除用户': 'Delete user',
   '正在保存…': 'Saving…',
   '管理员 · 全部权限': 'Admin · Full access',
@@ -1175,16 +1207,21 @@ const englishTexts = <String, String>{
   '编辑管理员': 'Edit admin',
   '编辑用户': 'Edit user',
   '编辑 {0}': 'Edit {0}',
-  '需要先为管理员设置密码': 'Set an admin password first',
   '最多 {0} 个用户': 'Up to {0} users',
   '启动时需要登录': 'Require sign-in on launch',
-  '每次打开应用先选择用户并输入密码':
-      'Choose a user and enter a password every time the app opens',
+  '无痕浏览': 'Incognito browsing',
+  '不保存观看记录、搜索记录与本地缓存，退出或关闭后回到原站源':
+      'Does not save watch history, search history, or local cache; returns to the previous source when closed or restarted',
+  '备份无痕浏览设置无效': 'Invalid incognito browsing setting in backup',
+  '每次打开应用先选择用户，有密码的用户需验证':
+      'Choose a user every time the app opens; users with a password must verify',
   '锁定当前用户': 'Lock current user',
   '回到登录页，再次使用需要输入密码':
       'Returns to the sign-in page; a password is required to continue',
   '各用户的追剧和观看记录独立保存，下载文件由本机共享。轻点用户即可切换，有密码的用户需要先验证。':
       'Each user\'s follows and watch history are kept separately; downloads are shared on this device. Tap a user to switch; users with a password must verify first.',
+  '管理员当前未设置密码，其他用户可直接切回管理员。':
+      'The admin has no password; other users can switch back directly.',
   '有密码': 'Has password',
   '{0} 个': '{0} items',
   '重试海报': 'Retry poster',

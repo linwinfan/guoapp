@@ -19,7 +19,7 @@ const _manualCooldown = Duration(seconds: 30);
 DateTime? _lastManualCheck;
 AppUpdate? _lastManualUpdate;
 
-enum _UpdateChoice { mute, skip, dismiss, download }
+enum _UpdateChoice { mute, skip, dismiss, download, mirrorDownload }
 
 void startBackgroundStartupTasks(BuildContext context, LocalStore store) {
   if (_backgroundStarted) return;
@@ -74,6 +74,8 @@ Future<void> _checkAppUpdateAtStartup(
       await store.setIgnoredUpdate(update.version);
     case _UpdateChoice.download:
       if (context.mounted) await _applyUpdate(context, update);
+    case _UpdateChoice.mirrorDownload:
+      if (context.mounted) await _openMirrorDownload(context, update);
     case _UpdateChoice.dismiss || null:
       return;
   }
@@ -112,7 +114,10 @@ Future<void> checkUpdateManually(BuildContext context) async {
   }
   if (!context.mounted) return;
   final choice = await _askUpdate(context, current, update, manual: true);
-  if (choice == _UpdateChoice.download && context.mounted) {
+  if (!context.mounted) return;
+  if (choice == _UpdateChoice.mirrorDownload) {
+    await _openMirrorDownload(context, update);
+  } else if (choice == _UpdateChoice.download) {
     await _applyUpdate(context, update);
   }
 }
@@ -129,6 +134,7 @@ Future<_UpdateChoice?> _askUpdate(
   AppUpdate update, {
   required bool manual,
 }) {
+  final hasDirect = update.downloadUrl.isNotEmpty;
   return showDialog<_UpdateChoice>(
     context: context,
     builder: (dialogContext) => AlertDialog(
@@ -141,10 +147,7 @@ Future<_UpdateChoice?> _askUpdate(
             Text(
               manual
                   ? tr('当前版本 {0}。', [current])
-                  : tr(
-                      '当前版本 {0}。选「不再提醒」后可在设置 › 关于中重新打开检查更新。',
-                      [current],
-                    ),
+                  : tr('当前版本 {0}。选「不再提醒」后可在设置 › 关于中重新打开检查更新。', [current]),
             ),
             if (update.notes.isNotEmpty) ...[
               const SizedBox(height: 12),
@@ -158,6 +161,7 @@ Future<_UpdateChoice?> _askUpdate(
           if (!manual) (_UpdateChoice.mute, tr('不再提醒')),
           if (!manual) (_UpdateChoice.skip, tr('忽略此版本')),
           (_UpdateChoice.dismiss, tr('忽略')),
+          if (hasDirect) (_UpdateChoice.download, tr('GitHub 发布页')),
         ])
           FocusRing(
             radius: 20,
@@ -170,14 +174,36 @@ Future<_UpdateChoice?> _askUpdate(
           radius: 20,
           child: FilledButton(
             autofocus: true,
-            onPressed: () =>
-                Navigator.pop(dialogContext, _UpdateChoice.download),
-            child: Text(tr('更新')),
+            onPressed: () => Navigator.pop(
+              dialogContext,
+              hasDirect ? _UpdateChoice.mirrorDownload : _UpdateChoice.download,
+            ),
+            child: Text(hasDirect ? tr('加速下载') : tr('更新')),
           ),
         ),
       ],
     ),
   );
+}
+
+Future<void> _openMirrorDownload(BuildContext context, AppUpdate update) async {
+  final repository = AppScope.of(context).repository;
+  final messenger = ScaffoldMessenger.of(context);
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(tr('正在选择可用镜像…'))));
+  try {
+    final resolved = await repository.resolveUpdateDownload(update.downloadUrl);
+    if (!context.mounted) return;
+    messenger.hideCurrentSnackBar();
+    await _openRelease(context, resolved);
+  } catch (_) {
+    if (!context.mounted) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(tr('镜像暂不可用，已改为打开 GitHub 发布页'))));
+    await _openRelease(context, update.url);
+  }
 }
 
 Future<void> _openRelease(BuildContext context, String url) async {

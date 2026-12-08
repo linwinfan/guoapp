@@ -22,6 +22,23 @@ import (
 	"time"
 )
 
+const streamCopyBufferSize = 64 << 10
+
+var streamCopyBufferPool = sync.Pool{
+	New: func() any { return new([streamCopyBufferSize]byte) },
+}
+
+type streamWriterOnly struct{ io.Writer }
+type streamReaderOnly struct{ io.Reader }
+
+func getStreamCopyBuffer() *[streamCopyBufferSize]byte {
+	return streamCopyBufferPool.Get().(*[streamCopyBufferSize]byte)
+}
+
+func putStreamCopyBuffer(buf *[streamCopyBufferSize]byte) {
+	streamCopyBufferPool.Put(buf)
+}
+
 type nativeStreamAsset struct {
 	kind        string
 	address     string
@@ -243,7 +260,7 @@ func (stream *nativeStreamServer) nativeOpen(source string, media ProviderMedia)
 
 func (stream *nativeStreamServer) nativeCancel(session *nativeStreamSession, reason string) {
 	if reason != "release" {
-		stream.nativeLog(nativeStreamDiagnostic{session: session.diagnosticID}, "session_cancel", "", "reason="+reason, 0, "")
+		stream.nativeLog(nativeStreamDiagnostic{session: session.diagnosticID, source: session.source}, "session_cancel", "", "reason="+reason, 0, "")
 	}
 	session.cancel()
 }
@@ -284,6 +301,9 @@ func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStrea
 }
 
 func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStreamSession, body, base string) (string, error) {
+	if stream.downloader.filterHLSAdsEnabled() {
+		body = FilterHLSAds(body, base)
+	}
 	var output []string
 	nextPlaylist := false
 	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
@@ -385,7 +405,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	session.mu.Lock()
 	asset, found := session.assets[parts[1]]
 	session.mu.Unlock()
-	info := nativeStreamDiagnostic{session: session.diagnosticID, asset: asset.kind}
+	info := nativeStreamDiagnostic{session: session.diagnosticID, asset: asset.kind, source: session.source}
 	if !found {
 		stream.nativeLog(info, "asset_missing", "", "", 0, "")
 		http.NotFound(writer, request)
@@ -505,6 +525,8 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	}
 	writer.WriteHeader(response.StatusCode)
 	if request.Method == http.MethodGet {
-		_, _ = io.Copy(writer, reader)
+		buf := getStreamCopyBuffer()
+		defer putStreamCopyBuffer(buf)
+		_, _ = io.CopyBuffer(streamWriterOnly{writer}, streamReaderOnly{reader}, buf[:])
 	}
 }

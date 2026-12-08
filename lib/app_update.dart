@@ -1,16 +1,20 @@
 import 'package:package_info_plus/package_info_plus.dart';
 
+const appBuildChannel = String.fromEnvironment('BUILD_CHANNEL');
+
 class AppUpdate {
   const AppUpdate({
     required this.version,
     required this.url,
     this.notes = '',
     this.updatable = false,
+    this.downloadUrl = '',
   });
   final String version;
   final String url;
   final String notes;
   final bool updatable;
+  final String downloadUrl;
 }
 
 int baseBuildNumber(String buildNumber) =>
@@ -51,10 +55,25 @@ class UpdateProgress {
   double get fraction {
     if (total <= 0) return 0;
     final value = received / total;
-    return value < 0 ? 0 : value > 1 ? 1 : value;
+    return value < 0
+        ? 0
+        : value > 1
+        ? 1
+        : value;
   }
 
   bool get done => !active && error.isEmpty && path.isNotEmpty;
+}
+
+String formatDisplayVersion(
+  String version, {
+  String channel = appBuildChannel,
+}) {
+  final trimmedVersion = version.trim();
+  if (trimmedVersion.isEmpty) return '';
+  final trimmedChannel = channel.trim();
+  if (trimmedChannel.isEmpty) return trimmedVersion;
+  return '$trimmedVersion ($trimmedChannel)';
 }
 
 Future<String> currentAppVersion() async {

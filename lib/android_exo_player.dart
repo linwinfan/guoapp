@@ -49,6 +49,7 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
   final bool software;
   final bool lowMemory;
   final ValueNotifier<int?> textureId = ValueNotifier<int?>(null);
+  final ValueNotifier<int?> surfaceViewId = ValueNotifier<int?>(null);
   final ValueNotifier<Rect> videoCrop = ValueNotifier<Rect>(
     const Rect.fromLTRB(0, 0, 1, 1),
   );
@@ -56,8 +57,12 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
       StreamController<({String tag, bool auto})>.broadcast();
 
   int? _id;
+  bool _useSurfaceView = false;
   bool _disposed = false;
   bool _ready = false;
+  Object? _initError;
+
+  bool get useSurfaceView => _useSurfaceView;
 
   @override
   Stream<({String tag, bool auto})> get onQueueTransition =>
@@ -81,17 +86,26 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
         return;
       }
       final id = result?['id'] as int?;
+      final useSurfaceView = result?['useSurfaceView'] == true;
       final texture = (result?['textureId'] as num?)?.toInt();
-      if (id == null || texture == null) {
+      if (id == null || (!useSurfaceView && texture == null)) {
         throw StateError(tr('无法初始化 ExoPlayer'));
       }
       _id = id;
+      _useSurfaceView = useSurfaceView;
       _instances[id] = this;
-      textureId.value = texture;
+      if (useSurfaceView) {
+        textureId.value = null;
+        surfaceViewId.value = id;
+      } else {
+        surfaceViewId.value = null;
+        textureId.value = texture;
+      }
       _ready = true;
       if (!completer.isCompleted) completer.complete();
       configuration.ready?.call();
     } catch (error, stack) {
+      _initError = error;
       if (!completer.isCompleted) completer.completeError(error, stack);
       if (!_disposed) {
         errorController.add(tr('ExoPlayer 初始化失败: {0}', [error]));
@@ -152,14 +166,17 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
           milliseconds: (event['durationMs'] as num? ?? 0).toInt(),
         );
         final durationChanged = duration != state.duration;
+        final bufferChanged = buffer != state.buffer;
+        final positionChanged = position != state.position;
+        if (!durationChanged && !bufferChanged && !positionChanged) return;
         state = state.copyWith(
           position: position,
           buffer: buffer,
           duration: duration,
         );
         if (durationChanged) durationController.add(duration);
-        bufferController.add(buffer);
-        positionController.add(position);
+        if (bufferChanged) bufferController.add(buffer);
+        if (positionChanged) positionController.add(position);
       case 'playbackState':
         final buffering = event['buffering'] == true;
         final completed = event['completed'] == true;
@@ -259,7 +276,10 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
     final id = await _requireId();
-    if (id == null) return;
+    if (id == null) {
+      if (_disposed) return;
+      throw _initError ?? StateError(tr('无法初始化 ExoPlayer'));
+    }
     final Media media;
     if (playable is Media) {
       media = playable;
@@ -327,6 +347,15 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
     final id = await _requireId();
     if (id == null) return null;
     return _channel.invokeMapMethod<String, Object?>('diagnostics', {'id': id});
+  }
+
+  Future<void> setProgressInterval(Duration interval) async {
+    final id = await _requireId();
+    if (id == null) return;
+    await _channel.invokeMethod<void>('setProgressInterval', {
+      'id': id,
+      'intervalMs': interval.inMilliseconds,
+    });
   }
 
   @override
@@ -419,6 +448,8 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
         await _channel.invokeMethod<void>('dispose', {'id': id});
       } catch (_) {}
     }
+    _useSurfaceView = false;
+    surfaceViewId.value = null;
     textureId.value = null;
     videoCrop.value = const Rect.fromLTRB(0, 0, 1, 1);
     await _transitionController.close();
