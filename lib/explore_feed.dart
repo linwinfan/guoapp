@@ -14,31 +14,74 @@ const recommendTab = CatalogCategory('app:recommend', '推荐');
 CatalogCategory rankingTab(RankingBoard board) =>
     CatalogCategory('app:rank:${board.id}', board.name);
 
+class _ExploreSignal extends ChangeNotifier {
+  void emit() => notifyListeners();
+}
+
 class ExploreFeed extends ChangeNotifier {
   ExploreFeed(this.repository, this.store) {
     store.addListener(_storeChanged);
     repository.catalogUpdates.addListener(_metadataChanged);
     _open();
+    _storeSignature = _captureStoreSignature();
   }
   final AppRepository repository;
   final LocalStore store;
+  final _structure = _ExploreSignal();
   SourceCatalog? _catalog;
   CatalogCategory _tab = CatalogCategory.all;
   DramaFeed? _feed;
   final _feeds = <String, DramaFeed>{};
   final _rankings = <String, Map<String, int>>{};
+  Object? _storeSignature;
+  List<CatalogCategory>? _tabsCache;
+  int _tabsRevision = -1;
+  String? _resumeSource;
+  String? _resumeTab;
+  int _resumeRevision = -1;
+  WatchEntry? _resumeEntry;
   bool _disposed = false;
 
+  Listenable get structure => _structure;
   SourceSite? get source => _catalog?.source;
   DramaFeed? get feed => _feed;
   CatalogCategory get tab => _tab;
   bool get recommending => _tab.id == recommendTab.id;
 
+  Object _captureStoreSignature() {
+    final currentSource = store.source;
+    final banner = store.exploreBanner;
+    WatchEntry? resume;
+    if (banner && currentSource.isNotEmpty) {
+      for (final entry in store.history) {
+        if (entry.drama.source == currentSource) {
+          resume = entry;
+          break;
+        }
+      }
+    }
+    return (
+      currentSource,
+      banner,
+      store.libraryRevision,
+      resume?.drama.id,
+      resume?.episode,
+      resume?.finished,
+      resume?.drama.episodes,
+      resume?.drama.title,
+      resume?.drama.cover,
+      SourceSite.values,
+    );
+  }
+
   List<CatalogCategory> get tabs {
     final catalog = _catalog;
     if (catalog == null) return const [];
+    final cached = _tabsCache;
+    if (cached != null && _tabsRevision == catalog.revision) return cached;
     final [all, ...genres] = catalog.categories;
-    return [
+    _tabsRevision = catalog.revision;
+    return _tabsCache = [
       if (catalog.recommends) recommendTab,
       all,
       for (final board in catalog.boards) rankingTab(board),
@@ -59,7 +102,16 @@ class ExploreFeed extends ChangeNotifier {
     if (!store.exploreBanner) return null;
     final source = this.source;
     if (source == null || tab.id != tabs.first.id) return null;
-    return store.history
+    final revision = store.libraryRevision;
+    if (_resumeSource == source.id &&
+        _resumeTab == tab.id &&
+        _resumeRevision == revision) {
+      return _resumeEntry;
+    }
+    _resumeSource = source.id;
+    _resumeTab = tab.id;
+    _resumeRevision = revision;
+    return _resumeEntry = store.history
         .where((entry) => entry.drama.source == source.id)
         .firstOrNull;
   }
@@ -95,6 +147,12 @@ class ExploreFeed extends ChangeNotifier {
     unawaited(repository.cancelCatalog());
     unawaited(repository.cancelRecommendations());
     _dropFeeds();
+    _tabsCache = null;
+    _tabsRevision = -1;
+    _resumeSource = null;
+    _resumeTab = null;
+    _resumeRevision = -1;
+    _resumeEntry = null;
     if (id.isEmpty) {
       _catalog = null;
       return;
@@ -112,8 +170,9 @@ class ExploreFeed extends ChangeNotifier {
       await catalog.loadCategories(force: force);
     } catch (_) {}
     if (_disposed || catalog != _catalog) return;
+    _tabsCache = null;
     _prefetch();
-    _notify();
+    _notify(structural: true);
   }
 
   void _select(CatalogCategory tab) {
@@ -123,7 +182,7 @@ class ExploreFeed extends ChangeNotifier {
     final feed = _feed = kept ?? _create(tab);
     if (feed.items.isEmpty && !feed.loading) unawaited(feed.reload());
     _prefetch();
-    _notify();
+    _notify(structural: true);
   }
 
   DramaFeed _create(CatalogCategory tab) {
@@ -150,7 +209,7 @@ class ExploreFeed extends ChangeNotifier {
             ),
           );
     unawaited(feed.reload());
-    feed.addListener(_feedChanged);
+    feed.addListener(() => _feedChanged(feed));
     return feed;
   }
 
@@ -162,8 +221,8 @@ class ExploreFeed extends ChangeNotifier {
     return index < current ? 'behind' : 'ahead';
   }
 
-  void _feedChanged() {
-    _prefetch();
+  void _feedChanged(DramaFeed changed) {
+    if (identical(changed, _feed)) _prefetch();
     _notify();
   }
 
@@ -213,8 +272,14 @@ class ExploreFeed extends ChangeNotifier {
   }
 
   void _storeChanged() {
+    final beforeSource = _catalog?.source.id;
     _open();
-    _notify();
+    final nextSignature = _captureStoreSignature();
+    if (_catalog?.source.id != beforeSource ||
+        nextSignature != _storeSignature) {
+      _storeSignature = nextSignature;
+      _notify(structural: true);
+    }
   }
 
   void _metadataChanged() {
@@ -236,8 +301,10 @@ class ExploreFeed extends ChangeNotifier {
     _feed = null;
   }
 
-  void _notify() {
-    if (!_disposed) notifyListeners();
+  void _notify({bool structural = false}) {
+    if (_disposed) return;
+    notifyListeners();
+    if (structural) _structure.emit();
   }
 
   @override
@@ -246,6 +313,7 @@ class ExploreFeed extends ChangeNotifier {
     store.removeListener(_storeChanged);
     repository.catalogUpdates.removeListener(_metadataChanged);
     _dropFeeds();
+    _structure.dispose();
     unawaited(repository.cancelCatalog());
     unawaited(repository.cancelRecommendations());
     super.dispose();

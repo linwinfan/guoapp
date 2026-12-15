@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_scope.dart';
+import '../theme/app_theme.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/group_card.dart';
 
@@ -8,8 +9,7 @@ bool settingsSplit(BuildContext context) =>
     switch (AppScope.formFactorOf(context)) {
       FormFactor.phone => false,
       FormFactor.television => true,
-      FormFactor.pad ||
-      FormFactor.window => MediaQuery.sizeOf(context).width >= 840,
+      FormFactor.pad || FormFactor.window => AppScope.roomyOf(context),
     };
 
 Future<void> saveSetting(
@@ -81,13 +81,16 @@ class SwitchTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TileFocus(
-    builder: (focusNode) => SwitchListTile(
-      focusNode: focusNode,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-      title: Text(title),
-      subtitle: subtitle == null ? null : Text(subtitle!),
-      value: value,
-      onChanged: onChanged,
+    builder: (focusNode) => ListTileTheme.merge(
+      minTileHeight: 72,
+      child: SwitchListTile(
+        focusNode: focusNode,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+        title: Text(title),
+        subtitle: subtitle == null ? null : Text(subtitle!),
+        value: value,
+        onChanged: onChanged,
+      ),
     ),
   );
 }
@@ -119,57 +122,13 @@ class ValueTile<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final label = options[value];
     final enabled = onChanged != null;
-    final onTap = enabled ? () => _choose(context) : null;
-    if (!settingsSplit(context)) {
-      return SettingsTile(
-        title: title,
-        subtitle: subtitle,
-        value: label,
-        enabled: enabled,
-        onTap: onTap,
-      );
-    }
-    final colors = Theme.of(context).colorScheme;
     return SettingsTile(
       title: title,
       subtitle: subtitle,
+      value: options[value],
       enabled: enabled,
-      onTap: onTap,
-      trailing: label == null
-          ? null
-          : Container(
-              height: 40,
-              padding: const EdgeInsets.fromLTRB(14, 0, 10, 0),
-              decoration: BoxDecoration(
-                border: Border.all(
-                  color: enabled ? colors.outline : colors.outlineVariant,
-                ),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 4,
-                children: [
-                  Text(
-                    label,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: enabled
-                          ? colors.onSurface
-                          : colors.onSurface.withValues(alpha: 0.38),
-                    ),
-                  ),
-                  Icon(
-                    Icons.expand_more_rounded,
-                    size: 18,
-                    color: enabled
-                        ? colors.onSurface
-                        : colors.onSurface.withValues(alpha: 0.38),
-                  ),
-                ],
-              ),
-            ),
+      onTap: enabled ? () => _choose(context) : null,
     );
   }
 }
@@ -178,6 +137,7 @@ class SettingsGroupItem extends StatelessWidget {
   const SettingsGroupItem({
     super.key,
     required this.label,
+    this.icon,
     required this.selected,
     required this.focusNode,
     required this.autofocus,
@@ -185,6 +145,7 @@ class SettingsGroupItem extends StatelessWidget {
     required this.onFocus,
   });
   final String label;
+  final IconData? icon;
   final bool selected;
   final FocusNode focusNode;
   final bool autofocus;
@@ -195,6 +156,59 @@ class SettingsGroupItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final television = AppScope.of(context).television;
+    if (!television) {
+      final colors = theme.colorScheme;
+      return Semantics(
+        selected: selected,
+        child: FocusRing(
+          radius: 12,
+          child: Material(
+            color: selected
+                ? colors.accentOn(colors.surface)
+                : Colors.transparent,
+            shape: smoothShape(AppRadius.item),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              focusNode: focusNode,
+              autofocus: autofocus,
+              onTap: onTap,
+              onFocusChange: (focused) {
+                if (focused) onFocus?.call();
+              },
+              child: SizedBox(
+                height: 44,
+                child: Row(
+                  children: [
+                    const SizedBox(width: 14),
+                    Icon(
+                      icon,
+                      size: 20,
+                      color: selected
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: selected ? colors.primary : colors.onSurface,
+                          fontWeight: selected
+                              ? FontWeight.bold
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final item = FocusPill(
       focusNode: focusNode,
       selected: selected,
@@ -219,9 +233,6 @@ class SettingsGroupItem extends StatelessWidget {
         ),
       ),
     );
-    return Semantics(
-      selected: selected,
-      child: television ? item : FocusRing(radius: 24, scale: 1, child: item),
-    );
+    return Semantics(selected: selected, child: item);
   }
 }

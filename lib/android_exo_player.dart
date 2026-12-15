@@ -12,6 +12,7 @@ abstract class SeamlessQueuePlayer {
     String url, {
     Map<String, String> headers = const {},
     required String tag,
+    Duration start = Duration.zero,
   });
   Future<void> clearNextItem();
   Future<bool> advanceNextItem({bool play = true});
@@ -61,8 +62,36 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
   bool _disposed = false;
   bool _ready = false;
   Object? _initError;
+  int _progressConsumers = 0;
+  int _appliedIntervalMs = 500;
 
   bool get useSurfaceView => _useSurfaceView;
+
+  void addProgressConsumer() {
+    _progressConsumers++;
+    _syncProgressInterval();
+  }
+
+  void removeProgressConsumer() {
+    if (_progressConsumers > 0) _progressConsumers--;
+    _syncProgressInterval();
+  }
+
+  void _syncProgressInterval() {
+    if (_disposed || !_ready) return;
+    final targetMs = _progressConsumers > 0
+        ? 250
+        : state.rate > 1.5
+        ? 500
+        : 1000;
+    if (targetMs == _appliedIntervalMs) return;
+    _appliedIntervalMs = targetMs;
+    unawaited(
+      setProgressInterval(
+        Duration(milliseconds: targetMs),
+      ).catchError((Object _) {}),
+    );
+  }
 
   @override
   Stream<({String tag, bool auto})> get onQueueTransition =>
@@ -102,6 +131,7 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
         textureId.value = texture;
       }
       _ready = true;
+      _syncProgressInterval();
       if (!completer.isCompleted) completer.complete();
       configuration.ready?.call();
     } catch (error, stack) {
@@ -181,16 +211,21 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
         final buffering = event['buffering'] == true;
         final completed = event['completed'] == true;
         final playing = event['playing'] == true;
+        final bufferingChanged = buffering != state.buffering;
+        final completedChanged = completed != state.completed;
+        final playingChanged = playing != state.playing;
+        if (!bufferingChanged && !completedChanged && !playingChanged) return;
         state = state.copyWith(
           buffering: buffering,
           completed: completed,
           playing: playing,
         );
-        bufferingController.add(buffering);
-        playingController.add(playing);
-        completedController.add(completed);
+        if (bufferingChanged) bufferingController.add(buffering);
+        if (playingChanged) playingController.add(playing);
+        if (completedChanged) completedController.add(completed);
       case 'playing':
         final playing = event['playing'] == true;
+        if (playing == state.playing) return;
         state = state.copyWith(playing: playing);
         playingController.add(playing);
       case 'videoCrop':
@@ -245,10 +280,13 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
         tracksController.add(tracks);
       case 'rate':
         final rate = (event['rate'] as num? ?? 1.0).toDouble();
+        if (rate == state.rate) return;
         state = state.copyWith(rate: rate);
         rateController.add(rate);
+        _syncProgressInterval();
       case 'volume':
         final volume = (event['volume'] as num? ?? 100.0).toDouble();
+        if (volume == state.volume) return;
         state = state.copyWith(volume: volume);
         volumeController.add(volume);
       case 'transition':
@@ -305,6 +343,7 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
     String url, {
     Map<String, String> headers = const {},
     required String tag,
+    Duration start = Duration.zero,
   }) async {
     final id = await _requireId();
     if (id == null) return;
@@ -313,6 +352,7 @@ class AndroidExoPlayer extends PlatformPlayer implements SeamlessQueuePlayer {
       'url': url,
       'headers': headers,
       'tag': tag,
+      'startMs': start.inMilliseconds,
     });
   }
 

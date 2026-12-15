@@ -238,13 +238,22 @@ func (p *jsProvider) CatalogPage(ctx context.Context, page int, category string)
 }
 
 func (p *jsProvider) Search(ctx context.Context, page int, query string) ([]Drama, bool, error) {
-	items, more, _, err := p.SearchWithWarning(ctx, page, query)
+	items, more, _, err := p.SearchInCategory(ctx, page, query, "")
 	return items, more, err
 }
 
 func (p *jsProvider) SearchWithWarning(ctx context.Context, page int, query string) ([]Drama, bool, string, error) {
+	return p.SearchInCategory(ctx, page, query, "")
+}
+
+func (p *jsProvider) SearchInCategory(ctx context.Context, page int, query, category string) ([]Drama, bool, string, error) {
 	var result jsDramaPage
-	err := p.call(ctx, "search", &result, page, query)
+	var err error
+	if category == "" {
+		err = p.call(ctx, "search", &result, page, query)
+	} else {
+		err = p.call(ctx, "search", &result, page, query, category)
+	}
 	return result.Items, result.HasMore, result.Warning, err
 }
 
@@ -343,6 +352,10 @@ func (p *jsProvider) acquire(ctx context.Context) (*jsInstance, error) {
 }
 
 func (p *jsProvider) newInstance() (*jsInstance, error) {
+	program, err := p.module.compiledProgram()
+	if err != nil {
+		return nil, err
+	}
 	vm := goja.New()
 	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
 	instance := &jsInstance{vm: vm, ctx: context.Background()}
@@ -350,7 +363,7 @@ func (p *jsProvider) newInstance() (*jsInstance, error) {
 	if err := module.Set("exports", exports); err != nil {
 		return nil, err
 	}
-	wrapper, err := vm.RunProgram(p.module.program)
+	wrapper, err := vm.RunProgram(program)
 	if err != nil {
 		return nil, moduleError(instance.ctx, err)
 	}
@@ -384,7 +397,10 @@ func (p *jsProvider) hostObject(instance *jsInstance) *goja.Object {
 				body = instance.bytesOf(request.Body)
 			}
 			response, err := p.fetch(instance.ctx, request, body)
-			result := jsFetchResponse{Status: response.Status, Body: string(response.Body), URL: response.URL, Blocked: response.Blocked, Oversized: response.Oversized}
+			result := jsFetchResponse{Status: response.Status, URL: response.URL, Blocked: response.Blocked, Oversized: response.Oversized}
+			if !request.Binary || err != nil {
+				result.Body = string(response.Body)
+			}
 			if err != nil {
 				instance.failResponse(err, result)
 			}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -150,6 +151,75 @@ func (engine *nativeEngine) loadCatalogCache() {
 	}
 }
 
+func (engine *nativeEngine) dramaSearchText(item LibraryDrama) string {
+	engine.searchCacheMu.RLock()
+	if cached, ok := engine.searchCache[item.ID]; ok &&
+		cached.title == item.Title &&
+		cached.desc == item.Description &&
+		slices.Equal(cached.tags, item.Tags) {
+		engine.searchCacheMu.RUnlock()
+		return cached.text
+	}
+	engine.searchCacheMu.RUnlock()
+	var builder strings.Builder
+	builder.Grow(len(item.Title) + len(item.Description) + len(item.Tags)*12 + 2)
+	builder.WriteString(item.Title)
+	builder.WriteByte(' ')
+	builder.WriteString(item.Description)
+	for _, tag := range item.Tags {
+		builder.WriteByte(' ')
+		builder.WriteString(tag)
+	}
+	text := NativeSearchText(builder.String())
+	engine.searchCacheMu.Lock()
+	if engine.searchCache == nil {
+		engine.searchCache = make(map[string]nativeSearchEntry, 256)
+	} else if len(engine.searchCache) >= 16384 {
+		clear(engine.searchCache)
+	}
+	engine.searchCache[item.ID] = nativeSearchEntry{
+		title: item.Title,
+		desc:  item.Description,
+		tags:  slices.Clone(item.Tags),
+		text:  text,
+	}
+	engine.searchCacheMu.Unlock()
+	return text
+}
+
+func (engine *nativeEngine) catalogIndexLocked(key string) map[string]int {
+	if engine.catalogIndex == nil {
+		engine.catalogIndex = map[string]map[string]int{}
+	}
+	if idx, ok := engine.catalogIndex[key]; ok {
+		return idx
+	}
+	items := engine.catalogs[key]
+	idx := make(map[string]int, len(items))
+	for i, item := range items {
+		idx[item.ID] = i
+	}
+	engine.catalogIndex[key] = idx
+	return idx
+}
+
+func (engine *nativeEngine) lookupDramaLocked(source, id string) (LibraryDrama, bool) {
+	items := engine.catalogs[source]
+	if len(items) == 0 {
+		return LibraryDrama{}, false
+	}
+	if i, ok := engine.catalogIndexLocked(source)[id]; ok && i < len(items) && items[i].ID == id {
+		return items[i], true
+	}
+	return LibraryDrama{}, false
+}
+
+func (engine *nativeEngine) invalidateCatalogIndexLocked(key string) {
+	if engine.catalogIndex != nil {
+		delete(engine.catalogIndex, key)
+	}
+}
+
 func trimNativeCatalogs(catalogs map[string][]LibraryDrama) {
 	for key, items := range catalogs {
 		if len(items) > nativeCatalogMaxItems {
@@ -169,23 +239,25 @@ func migrateNativeDrama(drama LibraryDrama) LibraryDrama {
 func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	source = canonicalProviderSource(source)
 	engine.mu.Lock()
-	defer engine.mu.Unlock()
 	items := append([]LibraryDrama{}, engine.catalogs[source]...)
+	state, found := engine.catalogStates[source]
+	saveErr := engine.catalogSaveError
+	engine.mu.Unlock()
 	for index := range items {
 		items[index].Cover = engine.downloader.repairCover(items[index])
 	}
-	state, found := engine.catalogStates[source]
 	age := time.Since(state.UpdatedAt)
 	result := nativeCatalogResult{
 		Items: items, Page: max(1, state.Page), HasMore: !found || state.HasMore,
 		Fresh:   len(items) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() && age >= 0 && age < nativeCatalogTTL,
 		Warning: state.Warning,
 	}
-	if engine.catalogSaveError != nil {
-		result.Warning = joinNativeWarnings(result.Warning, engine.catalogSaveError.Error())
-		result.saveError = engine.catalogSaveError
+	if saveErr != nil {
+		result.Warning = joinNativeWarnings(result.Warning, saveErr.Error())
+		result.saveError = saveErr
 		result.Fresh, result.HasMore = false, true
 	}
+	result.CoverPaths = engine.covers.cachedPaths(result.Items)
 	return result
 }
 
@@ -269,9 +341,9 @@ func nativeGenericCategory(category string) bool {
 
 func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalogResult) error {
 	engine.mu.Lock()
-	defer engine.mu.Unlock()
 	previous := engine.catalogs[source]
 	state := engine.catalogStates[source]
+	pageItems := result.Items
 	var items []LibraryDrama
 	if result.Page == 1 {
 		items = result.Items
@@ -306,6 +378,7 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 		}
 	}
 	engine.catalogs[source] = items
+	engine.invalidateCatalogIndexLocked(source)
 	engine.commitProviderStateLocked(source)
 	if result.Warning != "" {
 		result.Page = max(1, state.Page)
@@ -319,13 +392,17 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	}
 	engine.catalogStates[source] = state
 	if base, _, categorized := strings.Cut(source, "|"); categorized {
-		engine.catalogs[base] = mergeNativeCatalog(engine.catalogs[base], items)
+		engine.catalogs[base] = mergeNativeCatalog(engine.catalogs[base], pageItems)
+		engine.invalidateCatalogIndexLocked(base)
 	}
 	if engine.downloader.isIncognito(source) {
 		engine.markIncognitoSourceLocked(source)
+		engine.mu.Unlock()
 		return nil
 	}
-	err := engine.writeCatalogDiskLocked()
+	snapshot := engine.snapshotCatalogDiskLocked()
+	engine.mu.Unlock()
+	err := engine.writeCatalogSnapshot(snapshot)
 	result.saveError = err
 	if err != nil {
 		result.Warning = joinNativeWarnings(result.Warning, err.Error())
@@ -334,12 +411,24 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	return err
 }
 
-func (engine *nativeEngine) writeCatalogDiskLocked() error {
-	trimNativeCatalogs(engine.catalogs)
+type nativeCatalogSnapshot struct {
+	version        uint64
+	disk           nativeCatalogDisk
+	providerStates map[string]json.RawMessage
+}
+
+func (engine *nativeEngine) snapshotCatalogDiskLocked() nativeCatalogSnapshot {
+	engine.catalogDiskVersion++
+	for key, items := range engine.catalogs {
+		if len(items) > nativeCatalogMaxItems {
+			engine.catalogs[key] = append([]LibraryDrama(nil), items[:nativeCatalogMaxItems]...)
+			engine.invalidateCatalogIndexLocked(key)
+		}
+	}
 	catalogs := make(map[string][]LibraryDrama, len(engine.catalogs))
 	for key, items := range engine.catalogs {
 		if !engine.skipDiskSourceLocked(key) {
-			catalogs[key] = items
+			catalogs[key] = append([]LibraryDrama(nil), items...)
 		}
 	}
 	states := make(map[string]nativeCatalogState, len(engine.catalogStates))
@@ -351,7 +440,7 @@ func (engine *nativeEngine) writeCatalogDiskLocked() error {
 	categories := make(map[string][]Category, len(engine.categoryOptions))
 	for key, items := range engine.categoryOptions {
 		if !engine.skipDiskSourceLocked(key) {
-			categories[key] = items
+			categories[key] = append([]Category(nil), items...)
 		}
 	}
 	categoryVersions := make(map[string]string, len(engine.categoryVersions))
@@ -366,18 +455,117 @@ func (engine *nativeEngine) writeCatalogDiskLocked() error {
 			recommendations[key] = state
 		}
 	}
-	body, err := json.Marshal(nativeCatalogDisk{Version: 3, Catalogs: catalogs, States: states, Categories: categories, CategoryVersions: categoryVersions, Recommendations: recommendations})
+	providerStates := make(map[string]json.RawMessage, len(engine.providerStates))
+	for source, raw := range engine.providerStates {
+		if !engine.skipDiskSourceLocked(source) {
+			providerStates[source] = raw
+		}
+	}
+	return nativeCatalogSnapshot{
+		version: engine.catalogDiskVersion,
+		disk: nativeCatalogDisk{
+			Version:          3,
+			Catalogs:         catalogs,
+			States:           states,
+			Categories:       categories,
+			CategoryVersions: categoryVersions,
+			Recommendations:  recommendations,
+		},
+		providerStates: providerStates,
+	}
+}
+
+func (engine *nativeEngine) writeCatalogSnapshotLocked(snapshot nativeCatalogSnapshot) (bool, error) {
+	if snapshot.version <= engine.catalogWrittenVersion {
+		return false, nil
+	}
+	engine.catalogWrittenVersion = snapshot.version
+	body, err := json.Marshal(snapshot.disk)
 	if err == nil && len(body) > nativeCatalogMaxBytes {
 		err = errNativeCatalogLimit
 	}
 	if err == nil {
 		err = writeNativeCacheFile(filepath.Join(engine.cacheDirectory, "catalogs.json"), body)
 	}
-	if stateErr := engine.writeProviderStatesLocked(); err == nil {
-		err = stateErr
+	if len(snapshot.providerStates) > 0 {
+		if stateBody, stateErr := json.Marshal(snapshot.providerStates); stateErr == nil && !bytes.Equal(stateBody, engine.providerStatesSaved) {
+			if writeErr := nativeDownloadWrite(filepath.Join(engine.directory, nativeProviderStatesFile), stateBody); writeErr == nil {
+				engine.providerStatesSaved = stateBody
+			} else if err == nil {
+				err = writeErr
+			}
+		} else if err == nil && stateErr != nil {
+			err = stateErr
+		}
 	}
-	engine.catalogSaveError = nativeSaveError("剧库", err)
-	return engine.catalogSaveError
+	return true, err
+}
+
+func (engine *nativeEngine) writeCatalogSnapshot(snapshot nativeCatalogSnapshot) error {
+	engine.catalogWriteMu.Lock()
+	written, err := engine.writeCatalogSnapshotLocked(snapshot)
+	engine.catalogWriteMu.Unlock()
+	if !written {
+		return nil
+	}
+	saveErr := nativeSaveError("剧库", err)
+	engine.mu.Lock()
+	if snapshot.version >= engine.catalogSaveErrVersion {
+		engine.catalogSaveError = saveErr
+		engine.catalogSaveErrVersion = snapshot.version
+	}
+	engine.mu.Unlock()
+	return saveErr
+}
+
+func (engine *nativeEngine) scheduleCatalogDiskWrite() {
+	engine.catalogFlushMu.Lock()
+	defer engine.catalogFlushMu.Unlock()
+	engine.catalogFlushToken++
+	token := engine.catalogFlushToken
+	if engine.catalogFlushTimer != nil {
+		engine.catalogFlushTimer.Stop()
+	}
+	engine.catalogFlushTimer = time.AfterFunc(400*time.Millisecond, func() {
+		engine.mu.Lock()
+		engine.catalogFlushMu.Lock()
+		if engine.catalogFlushToken != token {
+			engine.catalogFlushMu.Unlock()
+			engine.mu.Unlock()
+			return
+		}
+		engine.catalogFlushTimer = nil
+		engine.catalogFlushMu.Unlock()
+		snapshot := engine.snapshotCatalogDiskLocked()
+		engine.mu.Unlock()
+		_ = engine.writeCatalogSnapshot(snapshot)
+	})
+}
+
+func (engine *nativeEngine) cancelPendingCatalogFlush() {
+	engine.catalogFlushMu.Lock()
+	engine.catalogFlushToken++
+	if engine.catalogFlushTimer != nil {
+		engine.catalogFlushTimer.Stop()
+		engine.catalogFlushTimer = nil
+	}
+	engine.catalogFlushMu.Unlock()
+}
+
+func (engine *nativeEngine) writeCatalogDiskLocked() error {
+	snapshot := engine.snapshotCatalogDiskLocked()
+	engine.catalogWriteMu.Lock()
+	written, err := engine.writeCatalogSnapshotLocked(snapshot)
+	engine.catalogWriteMu.Unlock()
+	if !written {
+		return nil
+	}
+	saveErr := nativeSaveError("剧库", err)
+	if snapshot.version >= engine.catalogSaveErrVersion {
+		engine.catalogSaveError = saveErr
+		engine.catalogSaveErrVersion = snapshot.version
+	}
+	return saveErr
 }
 
 func moveLegacyNativeCache(directory, cache string) {
@@ -385,7 +573,11 @@ func moveLegacyNativeCache(directory, cache string) {
 		return
 	}
 	for _, name := range []string{"catalogs.json", "rankings.json", "covers-v1"} {
-		legacy, target := filepath.Join(directory, name), filepath.Join(cache, name)
+		legacy := filepath.Join(directory, name)
+		if _, err := os.Lstat(legacy); os.IsNotExist(err) {
+			continue
+		}
+		target := filepath.Join(cache, name)
 		if _, err := os.Lstat(target); os.IsNotExist(err) && os.Rename(legacy, target) == nil {
 			continue
 		}
@@ -403,9 +595,6 @@ func writeNativeCacheFile(path string, data []byte) error {
 	}
 	defer os.Remove(temporary.Name())
 	_, writeErr := temporary.Write(data)
-	if writeErr == nil {
-		writeErr = temporary.Sync()
-	}
 	closeErr := temporary.Close()
 	if writeErr != nil {
 		return writeErr
@@ -417,23 +606,31 @@ func writeNativeCacheFile(path string, data []byte) error {
 }
 
 func (engine *nativeEngine) saveDetailMetadata(drama LibraryDrama) error {
+	source := canonicalProviderSource(drama.Source)
+	if source == "" {
+		source = SourceFromDramaID(drama.ID)
+	}
 	engine.mu.Lock()
-	defer engine.mu.Unlock()
 	changed := false
-	for _, items := range engine.catalogs {
-		for index := range items {
-			if items[index].ID == drama.ID {
-				items[index] = MergeNativeDrama(items[index], drama)
-				changed = true
-			}
+	for key, items := range engine.catalogs {
+		if source != "" && nativeBaseSource(key) != source {
+			continue
+		}
+		if idx, ok := engine.catalogIndexLocked(key)[drama.ID]; ok && idx < len(items) && items[idx].ID == drama.ID {
+			items[idx] = MergeNativeDrama(items[idx], drama)
+			changed = true
 		}
 	}
-	if changed {
-		if engine.downloader.isIncognito(drama.Source) {
-			engine.markIncognitoSourceLocked(drama.Source)
-			return nil
-		}
-		return engine.writeCatalogDiskLocked()
+	if !changed {
+		engine.mu.Unlock()
+		return nil
 	}
+	if engine.downloader.isIncognito(source) {
+		engine.markIncognitoSourceLocked(source)
+		engine.mu.Unlock()
+		return nil
+	}
+	engine.mu.Unlock()
+	engine.scheduleCatalogDiskWrite()
 	return nil
 }

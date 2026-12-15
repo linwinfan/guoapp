@@ -75,6 +75,7 @@ class MainActivity : FlutterActivity() {
     private var documentResult: MethodChannel.Result? = null
     private var permissionResult: MethodChannel.Result? = null
     private var textInput: TextInputBridge? = null
+    private var dockTilt: DockTilt? = null
     private var mediaControls: MediaControls? = null
     private var exoPlayer: ExoPlayerBridge? = null
     private var headroomReadAt = 0L
@@ -140,8 +141,12 @@ class MainActivity : FlutterActivity() {
         return runCatching { base.createConfigurationContext(densityOnly) }.getOrDefault(base)
     }
 
+    private val televisionDevice by lazy { computeTelevisionDevice() }
+
+    private fun isTelevisionDevice(): Boolean = televisionDevice
+
     @Suppress("DEPRECATION")
-    private fun isTelevisionDevice(): Boolean {
+    private fun computeTelevisionDevice(): Boolean {
         val configuration = resources.configuration
         val mode = (getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType
             ?: (configuration.uiMode and Configuration.UI_MODE_TYPE_MASK)
@@ -190,9 +195,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun setRequestedOrientation(requestedOrientation: Int) {
-        super.setRequestedOrientation(
+        val target =
             if (televisionMode) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else requestedOrientation
-        )
+        if (target == this.requestedOrientation) return
+        super.setRequestedOrientation(target)
     }
 
     private fun setPlayerOrientation(mode: String) {
@@ -294,12 +300,36 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    private fun preferHighRefreshRate() {
+        if (televisionMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        } ?: return
+        val current = currentDisplay.mode ?: return
+        val best = currentDisplay.supportedModes
+            .filter {
+                it.physicalWidth == current.physicalWidth &&
+                    it.physicalHeight == current.physicalHeight
+            }
+            .maxByOrNull { it.refreshRate }
+            ?: return
+        if (best.modeId != window.attributes.preferredDisplayModeId) {
+            val params = window.attributes
+            params.preferredDisplayModeId = best.modeId
+            window.attributes = params
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         televisionMode = if (savedInstanceState?.containsKey("duanju.televisionMode") == true) {
             savedInstanceState.getBoolean("duanju.televisionMode")
         } else isTelevisionDevice()
         super.onCreate(savedInstanceState)
         if (televisionMode) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else preferHighRefreshRate()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
@@ -365,8 +395,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onPause() {
+        dockTilt?.setResumed(false)
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        dockTilt?.setResumed(true)
         if (televisionMode) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
@@ -378,6 +414,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         textInput = TextInputBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        dockTilt = DockTilt(this, flutterEngine.dartExecutor.binaryMessenger)
         mediaControls = MediaControls(this, flutterEngine.dartExecutor.binaryMessenger)
         exoPlayer?.dispose()
         exoPlayer = ExoPlayerBridge(this, flutterEngine.dartExecutor.binaryMessenger, flutterEngine.renderer)
@@ -391,7 +428,13 @@ class MainActivity : FlutterActivity() {
                     when (call.method) {
                         "deviceInfo" -> {
                             val version = packageManager.getPackageInfo(packageName, 0).versionName
-                            result.success(mapOf("television" to isTelevisionDevice(), "version" to version))
+                            result.success(
+                                mapOf(
+                                    "television" to isTelevisionDevice(),
+                                    "version" to version,
+                                    "compatibleRendering" to compatibleRendering(),
+                                ),
+                            )
                         }
                         "setTelevisionMode" -> {
                             val enabled = call.argument<Boolean>("enabled")
@@ -784,6 +827,8 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         orientationListener?.disable()
         orientationListener = null
+        dockTilt?.dispose()
+        dockTilt = null
         textInput?.dispose()
         textInput = null
         mediaControls?.dispose()

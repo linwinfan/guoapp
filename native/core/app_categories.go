@@ -32,6 +32,23 @@ func ValidNativeCategory(source, category string) bool {
 	return false
 }
 
+func ValidNativeSearchCategory(source, category string) bool {
+	if category == "" {
+		return true
+	}
+	if len(category) > 128 || strings.ContainsAny(category, "|/\\\x00\r\n") {
+		return false
+	}
+	if descriptor, ok := registeredDescriptor(source); ok {
+		for _, item := range descriptor.SearchCategories {
+			if item.ID == category {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (engine *nativeEngine) nativeCategories(ctx context.Context, source string, force bool) ([]Category, error) {
 	source = canonicalProviderSource(source)
 	all := []Category{{Name: "全部"}}
@@ -64,7 +81,6 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 
 func (engine *nativeEngine) rememberCategories(source, version string, all []Category) {
 	engine.mu.Lock()
-	defer engine.mu.Unlock()
 	if engine.categoryOptions == nil {
 		engine.categoryOptions = map[string][]Category{}
 	}
@@ -75,9 +91,11 @@ func (engine *nativeEngine) rememberCategories(source, version string, all []Cat
 	engine.categoryVersions[source] = version
 	if engine.downloader.isIncognito(source) {
 		engine.markIncognitoSourceLocked(source)
+		engine.mu.Unlock()
 		return
 	}
-	engine.writeCatalogDiskLocked()
+	engine.mu.Unlock()
+	engine.scheduleCatalogDiskWrite()
 }
 
 func providerModuleVersion(p Provider) string {

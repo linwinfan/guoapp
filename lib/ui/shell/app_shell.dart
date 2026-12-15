@@ -1,10 +1,16 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import '../../page_animation.dart';
+import '../theme/app_theme.dart';
+import 'page_transition.dart';
 import '../../app_language.dart';
+import '../settings/settings_page.dart';
 import '../../download_converter.dart';
 import '../../merge_queue.dart';
 import '../../download_overview.dart';
@@ -19,11 +25,13 @@ import '../history/history_page.dart';
 import '../mine/mine_page.dart';
 import '../player/docked_playback_bar.dart';
 import '../update_prompt.dart';
+import '../widgets/page_header.dart';
 import '../modules/module_install.dart';
-import '../widgets/bar_button.dart';
+import 'navigation_dock.dart';
 import '../theme/motion.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/motion/motion_widgets.dart';
+import '../widgets/notice_bar.dart';
 import '../widgets/source_bar.dart';
 
 enum AppTab {
@@ -67,32 +75,36 @@ class ShellForeground extends InheritedWidget {
       foreground != oldWidget.foreground;
 }
 
-class ShellBars extends InheritedNotifier<ValueNotifier<bool>> {
-  const ShellBars({super.key, required super.notifier, required super.child});
+class ShellBars extends InheritedWidget {
+  const ShellBars({super.key, required this.hidden, required super.child});
 
-  static bool shown(BuildContext context) =>
-      context
-          .dependOnInheritedWidgetOfExactType<ShellBars>()
-          ?.notifier
-          ?.value ??
-      true;
+  final Animation<double> hidden;
+
+  @override
+  bool updateShouldNotify(ShellBars oldWidget) => hidden != oldWidget.hidden;
 }
 
-class HideOnScroll extends StatelessWidget {
-  const HideOnScroll({super.key, required this.alignment, required this.child});
-  final Alignment alignment;
+class SlideOnScroll extends StatelessWidget {
+  const SlideOnScroll({super.key, required this.distance, required this.child});
+
+  final double distance;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => ClipRect(
-    child: AnimatedAlign(
-      alignment: alignment,
-      heightFactor: ShellBars.shown(context) ? 1 : 0,
-      duration: Motion.of(context, Motion.medium),
-      curve: Motion.standard,
+  Widget build(BuildContext context) {
+    final hidden = context
+        .dependOnInheritedWidgetOfExactType<ShellBars>()
+        ?.hidden;
+    if (hidden == null) return child;
+    return AnimatedBuilder(
+      animation: hidden,
       child: child,
-    ),
-  );
+      builder: (context, child) => Transform.translate(
+        offset: Offset(0, distance * hidden.value),
+        child: child,
+      ),
+    );
+  }
 }
 
 class AppShell extends StatefulWidget {
@@ -103,7 +115,8 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => AppShellState();
 }
 
-class AppShellState extends State<AppShell> with WidgetsBindingObserver {
+class AppShellState extends State<AppShell>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final _navigators = [
     for (final _ in AppTab.values) GlobalKey<NavigatorState>(),
   ];
@@ -113,15 +126,15 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   final _mineEntry = FocusNode();
   final _header = FocusNode();
   final _televisionTabs = GlobalKey();
+  final _pagesKey = GlobalKey();
   final _explore = GlobalKey<ExplorePageState>();
-  static const _revealVelocity = 400.0;
-  final _barsShown = ValueNotifier(true);
-  final _scrollClock = Stopwatch()..start();
-  var _scrollVelocity = VelocityTracker.withKind(PointerDeviceKind.touch);
+  late final _bars = AnimationController(vsync: this);
   late var _tab = widget.store.canBrowse ? AppTab.explore : AppTab.follow;
+  late final _visitedTabs = <AppTab>{_tab};
   var _headerFocused = false;
   FocusNode? _lastFocus;
   Timer? _exitWindow;
+  Timer? _startupTimer;
   DownloadOverview? _downloads;
   DownloadConverter? _converter;
   MergeQueue? _merges;
@@ -144,11 +157,14 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     FocusManager.instance.addListener(_followFocus);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      startBackgroundStartupTasks(context, widget.store);
       try {
         await offerRestoredModules(context, widget.store);
       } catch (_) {}
-      if (mounted) await runStartupChecks(context, widget.store);
+      if (!mounted) return;
+      _startupTimer = Timer(const Duration(seconds: 2), () {
+        if (!mounted) return;
+        unawaited(runStartupChecks(context, widget.store));
+      });
     });
   }
 
@@ -183,6 +199,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     switch (state) {
       case AppLifecycleState.resumed:
         _downloads?.setForeground(true);
+        _followUpdater?.trigger(delay: const Duration(seconds: 3));
       case AppLifecycleState.inactive:
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
@@ -204,8 +221,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _followEntry.dispose();
     _mineEntry.dispose();
     _header.dispose();
-    _barsShown.dispose();
+    _bars.dispose();
     _exitWindow?.cancel();
+    _startupTimer?.cancel();
     _converter?.dispose();
     _merges?.dispose();
     _downloads?.dispose();
@@ -225,34 +243,50 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   ];
 
   void _select(AppTab tab) {
-    _barsShown.value = true;
+    _settleBars(0);
+    _visitedTabs.add(tab);
     setState(() => _tab = tab);
+    if (tab == AppTab.follow) _followUpdater?.trigger();
   }
 
   bool _scrolled(ScrollNotification notification) {
     final metrics = notification.metrics;
-    if (metrics.axis != Axis.vertical) return false;
-    if (notification is ScrollStartNotification) {
-      _scrollVelocity = VelocityTracker.withKind(PointerDeviceKind.touch);
-    }
-    if (metrics.pixels <= metrics.minScrollExtent) {
-      _barsShown.value = true;
-    } else if (notification is ScrollUpdateNotification &&
-        !metrics.outOfRange) {
-      _scrollVelocity.addPosition(
-        _scrollClock.elapsed,
-        Offset(0, metrics.pixels),
-      );
-      final delta = notification.scrollDelta ?? 0;
-      if (delta > 0) {
-        _barsShown.value = false;
-      } else if (delta < 0) {
-        final velocity =
-            _scrollVelocity.getVelocityEstimate()?.pixelsPerSecond.dy ?? 0;
-        if (-velocity >= _revealVelocity) _barsShown.value = true;
+    if (metrics.axis != Axis.vertical) {
+      if (notification is ScrollStartNotification && metrics is PageMetrics) {
+        _settleBars(0);
       }
+      return false;
+    }
+    if (notification is ScrollStartNotification) {
+      _bars.stop();
+    } else if (notification is ScrollUpdateNotification) {
+      final delta = notification.scrollDelta ?? 0;
+      final before = metrics.extentBefore;
+      final next = (_bars.value + delta / PageHeader.phoneHeight).clamp(
+        0.0,
+        (before / PageHeader.phoneHeight).clamp(0.0, 1.0),
+      );
+      if (next != _bars.value) _bars.value = next;
+    } else if (notification is ScrollEndNotification) {
+      final hide =
+          _bars.value >= .5 && metrics.extentBefore >= PageHeader.phoneHeight;
+      _settleBars(hide ? 1 : 0);
     }
     return false;
+  }
+
+  void _settleBars(double target) {
+    if (_bars.value == target) {
+      _bars.stop();
+      return;
+    }
+    _bars.animateTo(
+      target,
+      duration: PageAnimationScope.of(context) == PageAnimation.none
+          ? Duration.zero
+          : Motion.of(context, Motion.short),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   void _tap(AppTab tab) {
@@ -323,15 +357,14 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     });
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text(tr('再按一次返回退出应用')), duration: window),
-      );
+      ..showSnackBar(noticeBar(tr('再按一次返回退出应用'), duration: window));
   }
 
   Widget _root(AppTab tab) => switch (tab) {
     AppTab.explore => ExplorePage(key: _explore, store: widget.store),
     AppTab.follow => FollowPage(
       store: widget.store,
+      updater: _followUpdater,
       entryFocus: _followEntry,
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
     ),
@@ -352,20 +385,31 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     final tabs = _tabs;
     final home = tabs.first;
     if (!tabs.contains(_tab)) _tab = home;
+    _visitedTabs.add(_tab);
     final stack = NotificationListener<NavigationNotification>(
       onNotification: (_) {
         setState(() {});
         return false;
       },
-      child: IndexedStack(
+      child: AnimatedPageStack(
+        key: _pagesKey,
+        fullWidthSlide: AppScope.formFactorOf(context) == FormFactor.window,
+        animation: television
+            ? PageAnimation.none
+            : PageAnimationScope.of(context),
+        fadeLeadingEdge: switch (AppScope.formFactorOf(context)) {
+          FormFactor.window || FormFactor.pad => true,
+          _ => false,
+        },
         index: _tab.index,
         children: [
           for (final tab in AppTab.values)
-            if (tab == AppTab.explore && !widget.store.canBrowse)
+            if ((tab == AppTab.explore && !widget.store.canBrowse) ||
+                !_visitedTabs.contains(tab))
               const SizedBox.shrink()
             else
-              _TabFade(
-                selected: tab == _tab,
+              _FreezeOffstage(
+                frozen: tab != _tab,
                 child: Navigator(
                   key: _navigators[tab.index],
                   routeTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
@@ -384,10 +428,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         ],
       ),
     );
-    final pages = ShellForeground(
-      foreground: ModalRoute.of(context)?.isCurrent ?? true,
-      child: stack,
-    );
+    final foreground = ModalRoute.isCurrentOf(context) ?? true;
+    final pages = ShellForeground(foreground: foreground, child: stack);
     final covered = _navigator?.canPop() ?? false;
     return PopScope(
       canPop:
@@ -400,47 +442,35 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       },
       child: switch (AppScope.formFactorOf(context)) {
         FormFactor.phone => ShellBars(
-          notifier: _barsShown,
+          hidden: _bars,
           child: Scaffold(
+            extendBody: true,
             body: NotificationListener<ScrollNotification>(
-              onNotification: _scrolled,
+              onNotification: foreground && !covered ? _scrolled : null,
               child: pages,
             ),
-            bottomNavigationBar: ValueListenableBuilder<bool>(
-              valueListenable: _barsShown,
-              builder: (context, shown, _) => Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  DockedPlaybackBar(
-                    store: widget.store,
-                    bottomInset: covered || !shown,
-                  ),
-                  if (!covered)
-                    HideOnScroll(
-                      alignment: Alignment.topCenter,
-                      child: NavigationBar(
-                        height: 72,
-                        selectedIndex: tabs.indexOf(_tab),
-                        onDestinationSelected: (index) => _tap(tabs[index]),
-                        destinations: [
-                          for (final tab in tabs)
-                            NavigationDestination(
-                              key: ValueKey('nav-${tab.name}'),
-                              icon: _badged(tab, Icon(tab.icon)),
-                              selectedIcon: _badged(
-                                tab,
-                                Icon(tab.selectedIcon),
-                              ),
-                              label: tab.label,
-                            ),
-                        ],
-                      ),
+            bottomNavigationBar: _PhoneBottomBar(
+              foreground: foreground,
+              covered: covered,
+              store: widget.store,
+              dock: NavigationDock(
+                translation: _bars,
+                selectedIndex: tabs.indexOf(_tab),
+                onSelected: (index) => _tap(tabs[index]),
+                destinations: [
+                  for (final tab in tabs)
+                    NavigationDestination(
+                      key: ValueKey('nav-${tab.name}'),
+                      icon: _badged(tab, Icon(tab.icon)),
+                      selectedIcon: _badged(tab, Icon(tab.selectedIcon)),
+                      label: tab.label,
                     ),
                 ],
               ),
             ),
           ),
         ),
+        FormFactor.window when !widget.store.desktopSidebar => _desktop(pages),
         FormFactor.pad || FormFactor.window => _wide(pages),
         FormFactor.television => Scaffold(
           body: SafeArea(
@@ -521,277 +551,234 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     );
   }
 
-  Widget _wide(Widget pages) {
-    final roomy = MediaQuery.sizeOf(context).width >= 840;
-    final expanded = roomy && widget.store.sideBarExpanded;
+  Widget _desktop(Widget pages) {
+    final line = Theme.of(context).colorScheme.onSurface;
+    final edge = line.withValues(alpha: 0);
+    final middle = line.withValues(alpha: .16);
     return Scaffold(
-      body: Row(
-        children: [
-          _SideBar(
-            tabs: _tabs,
-            selected: _tab,
-            expanded: expanded,
-            badged: _badged,
-            onSelect: _tap,
-            onToggle: roomy
-                ? () => widget.store.setSideBarExpanded(!expanded)
-                : null,
-          ),
-          Expanded(
-            child: RepaintBoundary(
-              child: Builder(
-                builder: (body) => MediaQuery.removePadding(
-                  context: body,
-                  removeLeft: true,
-                  child: Column(
-                    children: [
-                      Expanded(child: pages),
-                      DockedPlaybackBar(store: widget.store, bottomInset: true),
-                    ],
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            Material(
+              key: const ValueKey('desktop-navigation'),
+              type: MaterialType.transparency,
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final roomy = box.maxWidth >= 840;
+                  final tabs = _tabs;
+                  return Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: roomy ? 32 : 12,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        const Spacer(),
+                        for (final tab in tabs)
+                          SizedBox(
+                            width: roomy
+                                ? (box.maxWidth * .09).clamp(112.0, 156.0)
+                                : ((box.maxWidth - 112) / tabs.length).clamp(
+                                    44.0,
+                                    96.0,
+                                  ),
+                            child: _DesktopTab(
+                              tab: tab,
+                              selected: tab == _tab,
+                              icon: _badged(
+                                tab,
+                                Icon(
+                                  tab == _tab ? tab.selectedIcon : tab.icon,
+                                  size: 21,
+                                ),
+                              ),
+                              onTap: () => _tap(tab),
+                              showIcon: box.maxWidth >= 540,
+                            ),
+                          ),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: IconButton(
+                              key: const ValueKey('desktop-settings'),
+                              tooltip: tr('设置'),
+                              icon: const Icon(Icons.settings_outlined),
+                              onPressed: () =>
+                                  openSettings(context, widget.store),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+            FractionallySizedBox(
+              widthFactor: .56,
+              child: Container(
+                height: 1,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [edge, middle, middle, edge],
+                    stops: const [0, .18, .82, 1],
                   ),
                 ),
               ),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-typedef _SideMetrics = ({
-  double width,
-  double inset,
-  double top,
-  double menuGap,
-  double spacing,
-  double itemHeight,
-  double iconSize,
-  double labelSize,
-  EdgeInsets labelPadding,
-});
-
-_SideMetrics _sideMetrics({required bool desktop, required bool expanded}) =>
-    desktop
-    ? (
-        width: expanded ? 240 : 80,
-        inset: 12,
-        top: 12,
-        menuGap: 8,
-        spacing: 4,
-        itemHeight: 48,
-        iconSize: 22,
-        labelSize: 14,
-        labelPadding: const EdgeInsets.fromLTRB(17, 0, 16, 0),
-      )
-    : (
-        width: expanded ? 232 : 88,
-        inset: 16,
-        top: 8,
-        menuGap: 12,
-        spacing: 4,
-        itemHeight: 56,
-        iconSize: 24,
-        labelSize: 15,
-        labelPadding: const EdgeInsets.fromLTRB(16, 0, 20, 0),
-      );
-
-class _TabFade extends StatelessWidget {
-  const _TabFade({required this.selected, required this.child});
-  final bool selected;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => AnimatedOpacity(
-    opacity: selected ? 1 : 0,
-    duration: selected ? Motion.of(context, Motion.medium) : Duration.zero,
-    curve: Motion.enter,
-    child: child,
-  );
-}
-
-class _SideBar extends StatefulWidget {
-  const _SideBar({
-    required this.tabs,
-    required this.selected,
-    required this.expanded,
-    required this.badged,
-    required this.onSelect,
-    this.onToggle,
-  });
-  final List<AppTab> tabs;
-  final AppTab selected;
-  final bool expanded;
-  final Widget Function(AppTab tab, Widget icon) badged;
-  final ValueChanged<AppTab> onSelect;
-  final VoidCallback? onToggle;
-
-  @override
-  State<_SideBar> createState() => _SideBarState();
-}
-
-class _SideBarState extends State<_SideBar> {
-  bool? _desktop;
-  bool _roomy = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final desktop = AppScope.formFactorOf(context) == FormFactor.window;
-    final roomy = widget.onToggle != null;
-    final animate = _desktop == desktop && _roomy == roomy;
-    _desktop = desktop;
-    _roomy = roomy;
-    final expanded = widget.expanded;
-    final onToggle = widget.onToggle;
-    final metrics = _sideMetrics(desktop: desktop, expanded: expanded);
-    return Material(
-      color: Theme.of(context).colorScheme.surfaceContainer,
-      child: SafeArea(
-        right: false,
-        child: AnimatedContainer(
-          key: const ValueKey('side-bar'),
-          duration: animate
-              ? Motion.of(context, expanded ? Motion.long : Motion.medium)
-              : Duration.zero,
-          curve: expanded ? Motion.enter : Motion.exit,
-          width: metrics.width,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              metrics.inset,
-              metrics.top,
-              metrics.inset,
-              12,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: metrics.spacing,
-              children: [
-                Padding(
-                  padding: EdgeInsets.only(bottom: metrics.menuGap),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: SizedBox(
-                      width: 56,
-                      height: 48,
-                      child: onToggle == null
-                          ? null
-                          : Center(
-                              child: BarButton(
-                                icon: Icons.menu_rounded,
-                                tooltip: expanded ? tr('收起侧栏') : tr('展开侧栏'),
-                                onPressed: onToggle,
-                              ),
-                            ),
-                    ),
-                  ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: RepaintBoundary(
+                  key: const ValueKey('wide-layout'),
+                  child: pages,
                 ),
-                for (final tab in widget.tabs)
-                  _SideItem(
-                    tab: tab,
-                    selected: tab == widget.selected,
-                    expanded: expanded,
-                    metrics: metrics,
-                    badged: widget.badged,
-                    onTap: () => widget.onSelect(tab),
-                  ),
-              ],
+              ),
             ),
-          ),
+            DockedPlaybackBar(store: widget.store, bottomInset: true),
+          ],
         ),
       ),
     );
   }
+
+  Widget _wide(Widget pages) {
+    final roomy = AppScope.roomyOf(context);
+    final expanded = roomy && widget.store.sideBarExpanded;
+    final bodyContent = Column(
+      children: [
+        Expanded(child: pages),
+        DockedPlaybackBar(store: widget.store, bottomInset: true),
+      ],
+    );
+    final inset = MediaQuery.paddingOf(context).left;
+    final animate =
+        roomy && PageAnimationScope.of(context) != PageAnimation.none;
+    return Scaffold(
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final targetWidth = math.max(
+            0.0,
+            constraints.maxWidth -
+                inset -
+                _RailMetrics.compactWidth -
+                (expanded ? _RailMetrics.labelWidth : 0),
+          );
+          return TweenAnimationBuilder<double>(
+            tween: Tween(end: expanded ? 1 : 0),
+            duration: animate ? Motion.of(context, Motion.long) : Duration.zero,
+            curve: PageMotion.nonlinearCurve,
+            child: OverflowBox(
+              alignment: Alignment.centerLeft,
+              minWidth: targetWidth,
+              maxWidth: targetWidth,
+              child: RepaintBoundary(
+                key: const ValueKey('wide-layout'),
+                child: Builder(
+                  builder: (body) => MediaQuery.removePadding(
+                    context: body,
+                    removeLeft: true,
+                    child: bodyContent,
+                  ),
+                ),
+              ),
+            ),
+            builder: (context, progress, content) {
+              final edge =
+                  inset +
+                  _RailMetrics.compactWidth +
+                  _RailMetrics.labelWidth * progress;
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned.fill(
+                    left: edge,
+                    child: _SlidingContent(
+                      key: const ValueKey('wide-content'),
+                      expanded: expanded,
+                      progress: progress,
+                      child: content!,
+                    ),
+                  ),
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: edge,
+                    child: _SideBar(
+                      tabs: _tabs,
+                      selected: _tab,
+                      expanded: expanded,
+                      progress: progress,
+                      badged: _badged,
+                      onSelect: _tap,
+                      onToggle: roomy
+                          ? () => widget.store.setSideBarExpanded(!expanded)
+                          : null,
+                    ),
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
 }
 
-class _SideItem extends StatelessWidget {
-  const _SideItem({
+class _DesktopTab extends StatelessWidget {
+  const _DesktopTab({
     required this.tab,
     required this.selected,
-    required this.expanded,
-    required this.metrics,
-    required this.badged,
+    required this.icon,
+    required this.showIcon,
     required this.onTap,
   });
   final AppTab tab;
   final bool selected;
-  final bool expanded;
-  final _SideMetrics metrics;
-  final Widget Function(AppTab tab, Widget icon) badged;
+  final Widget icon;
+  final bool showIcon;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final color = selected
-        ? colors.onSecondaryContainer
-        : colors.onSurfaceVariant;
-    final icon = badged(
-      tab,
-      ToggleIconSwitcher(
-        child: Icon(
-          selected ? tab.selectedIcon : tab.icon,
-          key: ValueKey(selected),
-          color: color,
-          size: metrics.iconSize,
-        ),
-      ),
-    );
-    final duration = Motion.of(context, Motion.medium);
-    final item = AnimatedContainer(
-      duration: duration,
-      curve: Motion.standard,
-      clipBehavior: Clip.antiAlias,
-      decoration: ShapeDecoration(
-        shape: const StadiumBorder(),
-        color: selected ? colors.secondaryContainer : Colors.transparent,
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          key: ValueKey('nav-${tab.name}'),
-          onTap: onTap,
-          child: SizedBox(
-            height: metrics.itemHeight,
-            child: Padding(
-              padding: EdgeInsets.only(left: metrics.labelPadding.left),
+    final colors = Theme.of(context).colorScheme;
+    final ink = selected ? colors.onPrimary : colors.onSurfaceVariant;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      child: Semantics(
+        selected: selected,
+        button: true,
+        child: Material(
+          color: selected ? colors.primary : Colors.transparent,
+          animationDuration: Duration.zero,
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: ValueKey('nav-${tab.name}'),
+            overlayColor: AppTheme.overlay(ink),
+            onTap: onTap,
+            child: SizedBox(
+              height: 44,
               child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                spacing: 7,
                 children: [
-                  icon,
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ExcludeSemantics(
-                      excluding: !expanded,
-                      child: AnimatedOpacity(
-                        opacity: expanded ? 1 : 0,
-                        alwaysIncludeSemantics: true,
-                        duration: Motion.of(context, Motion.short),
-                        curve: expanded
-                            ? const Interval(0.4, 1, curve: Motion.enter)
-                            : Motion.exit,
-                        child: AnimatedDefaultTextStyle(
-                          duration: duration,
-                          curve: Motion.standard,
-                          style: theme.textTheme.titleSmall!.copyWith(
-                            fontSize: metrics.labelSize,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: color,
-                          ),
-                          child: Padding(
-                            padding: EdgeInsets.only(
-                              right: metrics.labelPadding.right,
-                            ),
-                            child: Text(
-                              tab.label,
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                      ),
+                  if (showIcon)
+                    IconTheme.merge(
+                      data: IconThemeData(color: ink),
+                      child: icon,
+                    ),
+                  Flexible(
+                    child: Text(
+                      tab.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(
+                        context,
+                      ).textTheme.titleSmall?.copyWith(color: ink),
                     ),
                   ),
                 ],
@@ -801,12 +788,603 @@ class _SideItem extends StatelessWidget {
         ),
       ),
     );
-    return Semantics(
-      selected: selected,
-      child: FocusRing(
-        radius: metrics.itemHeight / 2,
-        child: expanded ? item : Tooltip(message: tab.label, child: item),
+  }
+}
+
+class _PhoneBottomBar extends StatelessWidget {
+  const _PhoneBottomBar({
+    required this.foreground,
+    required this.covered,
+    required this.store,
+    required this.dock,
+  });
+
+  final bool foreground;
+  final bool covered;
+  final LocalStore store;
+  final NavigationDock dock;
+
+  @override
+  Widget build(BuildContext context) {
+    final hidden = context
+        .dependOnInheritedWidgetOfExactType<ShellBars>()!
+        .hidden;
+    final extent = NavigationDock.extentOf(context);
+    final animate = PageAnimationScope.of(context) != PageAnimation.none;
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final reserveDock = !covered && !keyboardOpen;
+    final visible = foreground && reserveDock;
+    final playback = DockedPlaybackBar(store: store);
+    return SafeArea(
+      top: false,
+      left: false,
+      right: false,
+      maintainBottomViewPadding: !keyboardOpen,
+      child: ClipRect(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(end: visible ? 1 : 0),
+          duration: animate
+              ? Motion.of(context, visible ? Motion.long : Motion.short)
+              : Duration.zero,
+          curve: Motion.standard,
+          child: AnimatedBuilder(
+            animation: hidden,
+            child: dock,
+            builder: (context, child) {
+              final active = visible && hidden.value < 1;
+              return TickerMode(
+                enabled: active,
+                child: ExcludeFocus(
+                  excluding: !active,
+                  child: IgnorePointer(ignoring: !active, child: child),
+                ),
+              );
+            },
+          ),
+          builder: (context, shown, child) => SlideOnScroll(
+            distance: extent * shown,
+            child: Transform.translate(
+              offset: Offset(0, reserveDock ? extent * (1 - shown) : 0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  playback,
+                  Align(
+                    alignment: Alignment.topCenter,
+                    heightFactor: reserveDock ? 1 : shown,
+                    child: TickerMode(enabled: shown == 1, child: child!),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
+    );
+  }
+}
+
+class _SlidingContent extends StatefulWidget {
+  const _SlidingContent({
+    super.key,
+    required this.expanded,
+    required this.progress,
+    required this.child,
+  });
+
+  final bool expanded;
+  final double progress;
+  final Widget child;
+
+  @override
+  State<_SlidingContent> createState() => _SlidingContentState();
+}
+
+class _SlidingContentState extends State<_SlidingContent> {
+  final _viewport = GlobalKey();
+  ui.Image? _previous;
+  double _width = 0;
+  double _start = 0;
+
+  double get _remaining =>
+      widget.expanded ? 1 - widget.progress : widget.progress;
+
+  @override
+  void didUpdateWidget(_SlidingContent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_remaining == 0) {
+      _previous?.dispose();
+      _previous = null;
+    } else if (oldWidget.expanded != widget.expanded) {
+      final surface = _viewport.currentContext?.findRenderObject();
+      if (surface is RenderRepaintBoundary &&
+          surface.attached &&
+          surface.hasSize &&
+          !surface.size.isEmpty &&
+          !surface.debugNeedsPaint) {
+        try {
+          final frame = surface.toImageSync(
+            pixelRatio: View.of(context).devicePixelRatio,
+          );
+          _previous?.dispose();
+          _previous = frame;
+          _width = surface.size.width;
+          _start = _remaining;
+        } catch (_) {
+          _previous?.dispose();
+          _previous = null;
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _previous?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    key: _viewport,
+    child: ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.child,
+          if (_previous case final image?)
+            IgnorePointer(
+              child: Opacity(
+                opacity: const Interval(
+                  .15,
+                  .85,
+                ).transform((_remaining / _start).clamp(0.0, 1.0)),
+                child: ColoredBox(
+                  color: Theme.of(context).scaffoldBackgroundColor,
+                  child: OverflowBox(
+                    alignment: Alignment.centerLeft,
+                    minWidth: _width,
+                    maxWidth: _width,
+                    child: RawImage(
+                      key: const ValueKey('rail-previous-frame'),
+                      image: image,
+                      fit: BoxFit.fill,
+                      filterQuality: FilterQuality.low,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _FreezeOffstage extends StatefulWidget {
+  const _FreezeOffstage({required this.frozen, required this.child});
+  final bool frozen;
+  final Widget child;
+
+  @override
+  State<_FreezeOffstage> createState() => _FreezeOffstageState();
+}
+
+class _FreezeOffstageState extends State<_FreezeOffstage> {
+  MediaQueryData? _mediaQuery;
+
+  @override
+  Widget build(BuildContext context) {
+    final live = !widget.frozen || _mediaQuery == null;
+    if (live) {
+      _mediaQuery = MediaQuery.of(context);
+    }
+    return MediaQuery(
+      data: _mediaQuery!,
+      child: _FreezeLayoutOffstage(frozen: widget.frozen, child: widget.child),
+    );
+  }
+}
+
+class _FreezeLayoutOffstage extends SingleChildRenderObjectWidget {
+  const _FreezeLayoutOffstage({required this.frozen, required super.child});
+  final bool frozen;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderFreezeLayoutOffstage(frozen);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderFreezeLayoutOffstage renderObject,
+  ) {
+    renderObject.frozen = frozen;
+  }
+}
+
+class _RenderFreezeLayoutOffstage extends RenderProxyBox {
+  _RenderFreezeLayoutOffstage(this._frozen);
+  bool _frozen;
+  bool _hasLaidOutChild = false;
+
+  set frozen(bool value) {
+    if (_frozen == value) return;
+    _frozen = value;
+    if (!_frozen) markNeedsLayout();
+  }
+
+  @override
+  void adoptChild(RenderObject child) {
+    _hasLaidOutChild = false;
+    super.adoptChild(child);
+  }
+
+  @override
+  void performLayout() {
+    final child = this.child;
+    if (child == null) {
+      size = constraints.smallest;
+      return;
+    }
+    final bounded = constraints.hasBoundedWidth && constraints.hasBoundedHeight;
+    if (_frozen && _hasLaidOutChild && bounded) {
+      size = constraints.biggest;
+      return;
+    }
+    if (bounded) {
+      size = constraints.biggest;
+      child.layout(BoxConstraints.tight(size), parentUsesSize: false);
+    } else {
+      child.layout(constraints, parentUsesSize: true);
+      size = child.size;
+    }
+    _hasLaidOutChild = true;
+  }
+}
+
+// Adapted from LimbusCalc's lib/shell/navigation.dart (GPL-3.0).
+class _SideBar extends StatelessWidget {
+  const _SideBar({
+    required this.tabs,
+    required this.badged,
+    required this.selected,
+    required this.onSelect,
+    required this.expanded,
+    required this.progress,
+    this.onToggle,
+  });
+
+  final double progress;
+
+  final List<AppTab> tabs;
+  final Widget Function(AppTab tab, Widget icon) badged;
+  final AppTab selected;
+  final ValueChanged<AppTab> onSelect;
+  final bool expanded;
+
+  final VoidCallback? onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: ColoredBox(
+        key: const ValueKey('side-bar'),
+        color: Theme.of(context).colorScheme.surface,
+        child: SafeArea(
+          right: false,
+          child: FocusTraversalGroup(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (onToggle != null)
+                  _RailHeader(expanded: expanded, onToggle: onToggle!)
+                else
+                  const SizedBox(height: 12),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Stack(
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final d in tabs)
+                              _RailItem(
+                                destination: d,
+                                progress: progress,
+                                badged: badged,
+                                selected: d == selected,
+                                onTap: () => onSelect(d),
+                              ),
+                          ],
+                        ),
+                        _RailIndicator(
+                          index: tabs.indexOf(selected),
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RailHeader extends StatelessWidget {
+  const _RailHeader({required this.expanded, required this.onToggle});
+
+  final bool expanded;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(
+          width: _RailMetrics.compactWidth,
+          child: Center(
+            child: FocusRing(
+              radius: AppRadius.control,
+              child: IconButton(
+                key: const ValueKey('nav-rail-toggle'),
+                tooltip: expanded ? tr('收起侧栏') : tr('展开侧栏'),
+                onPressed: onToggle,
+                icon: const Icon(Icons.menu),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+abstract final class _RailMetrics {
+  static const double compactWidth = 80;
+  static const double labelWidth = 232 - compactWidth;
+  static const double iconWidth = compactWidth - 2 * horizontalPadding;
+  static const double itemHeight = 52;
+  static const double itemGap = 3;
+  static const double horizontalPadding = 12;
+  static const double indicatorHeight = 20;
+  static const double indicatorWidth = 3;
+
+  static const double extent = itemHeight + itemGap * 2;
+
+  static (double, double) indicatorSpan(int index) {
+    final center = index * extent + itemGap + itemHeight / 2;
+    return (center - indicatorHeight / 2, center + indicatorHeight / 2);
+  }
+}
+
+class _RailItem extends StatelessWidget {
+  const _RailItem({
+    required this.destination,
+    required this.progress,
+    required this.badged,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final AppTab destination;
+  final double progress;
+  final Widget Function(AppTab tab, Widget icon) badged;
+  final bool selected;
+  final VoidCallback onTap;
+
+  static const _fade = Duration(milliseconds: 220);
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Theme.of(context).colorScheme;
+    final color = selected ? palette.primary : palette.onSurfaceVariant;
+    final shape = smoothShape(AppRadius.item);
+    final selectedColor = palette.accentOn(palette.surface);
+    final duration = Motion.of(context, _fade);
+    final labelOpacity = const Interval(
+      .18,
+      .90,
+      curve: Curves.easeOut,
+    ).transform(progress);
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: _RailMetrics.horizontalPadding,
+        vertical: _RailMetrics.itemGap,
+      ),
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: destination.label,
+        onTap: onTap,
+        excludeSemantics: true,
+        child: FocusRing(
+          radius: AppRadius.item,
+          child: AnimatedContainer(
+            duration: duration,
+            curve: Curves.easeOut,
+            height: _RailMetrics.itemHeight,
+            decoration: ShapeDecoration(
+              color: selected ? selectedColor : selectedColor.withAlpha(0),
+              shape: shape,
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                key: ValueKey('nav-${destination.name}'),
+                onTap: onTap,
+                customBorder: shape,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      bottom: 0,
+                      width: _RailMetrics.iconWidth,
+                      child: TooltipVisibility(
+                        visible: progress == 0,
+                        child: Tooltip(
+                          message: destination.label,
+                          excludeFromSemantics: true,
+                          child: Center(
+                            child: TweenAnimationBuilder<Color?>(
+                              tween: ColorTween(end: color),
+                              duration: duration,
+                              builder: (context, c, _) => badged(
+                                destination,
+                                Icon(
+                                  selected
+                                      ? destination.selectedIcon
+                                      : destination.icon,
+                                  color: c,
+                                  size: 24,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      left: _RailMetrics.iconWidth,
+                      top: 0,
+                      bottom: 0,
+                      width: _RailMetrics.labelWidth - 12,
+                      child: Offstage(
+                        offstage: labelOpacity == 0,
+                        child: Opacity(
+                          opacity: labelOpacity,
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: AnimatedDefaultTextStyle(
+                              duration: duration,
+                              style: Theme.of(context).textTheme.labelLarge!
+                                  .copyWith(
+                                    color: selected
+                                        ? palette.primary
+                                        : palette.onSurface,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                  ),
+                              child: Text(
+                                destination.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RailIndicator extends StatefulWidget {
+  const _RailIndicator({required this.index, required this.color});
+
+  final int index;
+  final Color color;
+
+  @override
+  State<_RailIndicator> createState() => _RailIndicatorState();
+}
+
+class _RailIndicatorState extends State<_RailIndicator>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: PageMotion.railIndicatorDuration,
+    value: 1,
+  );
+
+  late (double, double) _from = _RailMetrics.indicatorSpan(widget.index);
+  late (double, double) _to = _from;
+
+  static const _lead = Interval(0, 0.62);
+  static const _trail = Interval(0.32, 1);
+
+  (double, double) get _span {
+    final t = _controller.value;
+    double lerp(double a, double b, Interval interval) =>
+        a +
+        (b - a) *
+            PageMotion.railIndicatorCurve.transform(interval.transform(t));
+    final down = _to.$1 > _from.$1;
+    return (
+      lerp(_from.$1, _to.$1, down ? _trail : _lead),
+      lerp(_from.$2, _to.$2, down ? _lead : _trail),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (PageAnimationScope.of(context) == PageAnimation.none) {
+      _controller.value = 1;
+    }
+  }
+
+  @override
+  void didUpdateWidget(_RailIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index == widget.index) return;
+    final target = _RailMetrics.indicatorSpan(widget.index);
+    if (PageAnimationScope.of(context) == PageAnimation.none) {
+      _from = _to = target;
+      _controller.value = 1;
+      return;
+    }
+    _from = _span;
+    _to = target;
+    _controller.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final (top, bottom) = _span;
+        return Positioned(
+          left: _RailMetrics.horizontalPadding,
+          top: top,
+          width: _RailMetrics.indicatorWidth,
+          height: bottom - top,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              key: const ValueKey('nav-rail-indicator'),
+              decoration: ShapeDecoration(
+                color: widget.color,
+                shape: smoothShape(2),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

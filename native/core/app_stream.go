@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const streamCopyBufferSize = 64 << 10
+const streamCopyBufferSize = 128 << 10
 
 var streamCopyBufferPool = sync.Pool{
 	New: func() any { return new([streamCopyBufferSize]byte) },
@@ -40,32 +40,37 @@ func putStreamCopyBuffer(buf *[streamCopyBufferSize]byte) {
 }
 
 type nativeStreamAsset struct {
-	kind        string
-	address     string
-	localFile   string
-	data        []byte
-	contentType string
-	total       int64
-	etag        string
-	modified    string
+	kind          string
+	address       string
+	localFile     string
+	data          []byte
+	contentType   string
+	total         int64
+	etag          string
+	modified      string
+	rewritten     string
+	rewrittenAds  bool
+	rewrittenDone bool
 }
 
 type nativeStreamSession struct {
-	origin       string
-	credentials  *MediaCredentials
-	source       string
-	mu           sync.Mutex
-	assets       map[string]nativeStreamAsset
-	referer      string
-	key          []byte
-	ctx          context.Context
-	cancel       context.CancelFunc
-	lastUsed     time.Time
-	diagnosticID string
-	cencKey      []byte
-	cencAuto     bool
-	cencMu       sync.Mutex
-	cenc         *cencLayout
+	origin          string
+	credentials     *MediaCredentials
+	source          string
+	mu              sync.Mutex
+	assets          map[string]nativeStreamAsset
+	referer         string
+	key             []byte
+	ctx             context.Context
+	cancel          context.CancelFunc
+	lastUsed        time.Time
+	diagnosticID    string
+	cencKey         []byte
+	cencAuto        bool
+	cencMu          sync.Mutex
+	cenc            *cencLayout
+	cencPrefix      []byte
+	cencPrefixTotal int64
 }
 
 type nativeStreamServer struct {
@@ -274,16 +279,19 @@ func (stream *nativeStreamServer) nativeRelease(token string) {
 	stream.mu.Unlock()
 }
 
-func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStreamSession, asset nativeStreamAsset) string {
-	digest := sha256.Sum256([]byte(asset.address + "\x00" + asset.contentType))
+func nativeAssetID(address, parsedPath, contentType string) string {
+	digest := sha256.Sum256([]byte(address + "\x00" + contentType))
 	extension := ".ts"
-	if parsed, err := url.Parse(asset.address); err == nil {
-		switch candidate := strings.ToLower(path.Ext(parsed.Path)); candidate {
-		case ".m3u8", ".ts", ".m4s", ".mp4", ".aac", ".m4a", ".mp3", ".vtt", ".webvtt", ".key":
-			extension = candidate
+	if parsedPath == "" {
+		if parsed, err := url.Parse(address); err == nil {
+			parsedPath = parsed.Path
 		}
 	}
-	switch asset.contentType {
+	switch candidate := strings.ToLower(path.Ext(parsedPath)); candidate {
+	case ".m3u8", ".ts", ".m4s", ".mp4", ".aac", ".m4a", ".mp3", ".vtt", ".webvtt", ".key":
+		extension = candidate
+	}
+	switch contentType {
 	case "application/vnd.apple.mpegurl":
 		extension = ".m3u8"
 	case "application/octet-stream":
@@ -291,7 +299,11 @@ func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStrea
 	case "video/mp4":
 		extension = ".mp4"
 	}
-	id := hex.EncodeToString(digest[:12]) + extension
+	return hex.EncodeToString(digest[:12]) + extension
+}
+
+func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStreamSession, asset nativeStreamAsset) string {
+	id := nativeAssetID(asset.address, "", asset.contentType)
 	session.mu.Lock()
 	if previous, found := session.assets[id]; !found || len(previous.data) == 0 || len(asset.data) > 0 {
 		session.assets[id] = asset
@@ -304,23 +316,31 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 	if stream.downloader.filterHLSAdsEnabled() {
 		body = FilterHLSAds(body, base)
 	}
-	var output []string
+	parsedBase, baseErr := url.Parse(base)
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	output := make([]string, 0, len(lines))
+	type stagedAsset struct {
+		id    string
+		asset nativeStreamAsset
+	}
+	staged := make([]stagedAsset, 0, len(lines)/2)
+	prefix := session.origin + "/" + token + "/"
 	nextPlaylist := false
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+	for _, line := range lines {
 		text := strings.TrimSpace(line)
 		rewrite := func(reference string, key bool, contentType string) string {
 			if strings.HasPrefix(reference, "data:") {
 				return reference
 			}
-			parsed, err := url.Parse(base)
-			if err != nil {
+			if baseErr != nil {
 				return ""
 			}
 			relative, err := url.Parse(reference)
 			if err != nil {
 				return ""
 			}
-			address := parsed.ResolveReference(relative).String()
+			resolved := parsedBase.ResolveReference(relative)
+			address := resolved.String()
 			if !IsProviderHTTPMediaURL(address) {
 				return ""
 			}
@@ -338,7 +358,9 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 				asset.data = append([]byte{}, session.key...)
 				asset.contentType = "application/octet-stream"
 			}
-			return stream.nativeAsset(token, session, asset)
+			id := nativeAssetID(asset.address, resolved.Path, asset.contentType)
+			staged = append(staged, stagedAsset{id: id, asset: asset})
+			return prefix + id
 		}
 		if text != "" && !strings.HasPrefix(text, "#") {
 			contentType := ""
@@ -378,6 +400,15 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 			nextPlaylist = true
 		}
 		output = append(output, line)
+	}
+	if len(staged) > 0 {
+		session.mu.Lock()
+		for _, item := range staged {
+			if previous, found := session.assets[item.id]; !found || len(previous.data) == 0 || len(item.asset.data) > 0 {
+				session.assets[item.id] = item.asset
+			}
+		}
+		session.mu.Unlock()
 	}
 	return strings.Join(output, "\n"), nil
 }
@@ -429,11 +460,26 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	}
 	if len(asset.data) > 0 {
 		if strings.Contains(asset.contentType, "mpegurl") {
-			body, err := stream.nativeRewrite(parts[0], session, string(asset.data), asset.address)
-			if err != nil {
-				stream.nativeLog(info, "playlist_rewrite", asset.address, "kind="+nativePlaylistKind(string(asset.data))+" error="+nativeStreamError(err), 0, "")
-				http.Error(writer, err.Error(), http.StatusBadGateway)
-				return
+			filterAds := stream.downloader.filterHLSAdsEnabled()
+			var body string
+			var err error
+			if asset.rewrittenDone && asset.rewrittenAds == filterAds {
+				body = asset.rewritten
+			} else {
+				body, err = stream.nativeRewrite(parts[0], session, string(asset.data), asset.address)
+				if err != nil {
+					stream.nativeLog(info, "playlist_rewrite", asset.address, "kind="+nativePlaylistKind(string(asset.data))+" error="+nativeStreamError(err), 0, "")
+					http.Error(writer, err.Error(), http.StatusBadGateway)
+					return
+				}
+				session.mu.Lock()
+				if cur, ok := session.assets[parts[1]]; ok && len(cur.data) == len(asset.data) {
+					cur.rewritten = body
+					cur.rewrittenAds = filterAds
+					cur.rewrittenDone = true
+					session.assets[parts[1]] = cur
+				}
+				session.mu.Unlock()
 			}
 			writer.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 			if request.Method == http.MethodGet {
@@ -478,6 +524,20 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		finalURL = response.Request.URL
 	}
 	contentIsMP4 := strings.Contains(contentType, "video/mp4")
+	if contentIsMP4 && request.Header.Get("Range") != "" {
+		for _, name := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
+			if value := response.Header.Get(name); value != "" {
+				writer.Header().Set(name, value)
+			}
+		}
+		writer.WriteHeader(response.StatusCode)
+		if request.Method == http.MethodGet {
+			buf := getStreamCopyBuffer()
+			defer putStreamCopyBuffer(buf)
+			_, _ = io.CopyBuffer(streamWriterOnly{writer}, streamReaderOnly{response.Body}, buf[:])
+		}
+		return
+	}
 	playlist := strings.Contains(contentType, "mpegurl") ||
 		(strings.HasSuffix(strings.ToLower(finalURL.Path), ".m3u8") && !contentIsMP4)
 	reader := bufio.NewReader(response.Body)

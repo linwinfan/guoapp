@@ -28,6 +28,7 @@ import 'player_lock.dart';
 import 'player_surface.dart';
 import 'player_input.dart';
 import 'player_video.dart';
+import 'skip_settings.dart';
 import 'swipe_controls.dart';
 
 const _maskHeight = 68.0;
@@ -97,14 +98,36 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _session.addListener(_changed);
+    _session.skipNotice.addListener(_onSkipNotice);
     _bind();
     _wake();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onSkipNotice());
+  }
+
+  @override
+  void didUpdateWidget(PortraitPlayerPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.handle.session, _session)) {
+      oldWidget.handle.session.removeListener(_changed);
+      oldWidget.handle.session.skipNotice.removeListener(_onSkipNotice);
+      _session.addListener(_changed);
+      _session.skipNotice.addListener(_onSkipNotice);
+      _bind();
+      WidgetsBinding.instance.addPostFrameCallback((_) => _onSkipNotice());
+    }
+  }
+
+  void _onSkipNotice() {
+    if (!mounted) return;
+    final message = _session.takePendingSkipNotice();
+    if (message != null) _say(message);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_changed);
+    _session.skipNotice.removeListener(_onSkipNotice);
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -557,21 +580,28 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         children: [
           if (!waiting)
             RepaintBoundary(
-              child: ClipRect(
-                child: AnimatedScale(
-                  scale: _zoom,
-                  duration: _pinching || _snapping
-                      ? Duration.zero
-                      : Motion.of(context, Motion.medium),
-                  curve: Motion.standard,
-                  child: PlayerVideo(
-                    key: ValueKey(player),
-                    handle: widget.handle,
-                    player: player,
-                    fit: session.videoFit,
-                  ),
-                ),
-              ),
+              child: _zoom == 1 && !_pinching && !_snapping
+                  ? PlayerVideo(
+                      key: ValueKey(player),
+                      handle: widget.handle,
+                      player: player,
+                      fit: session.videoFit,
+                    )
+                  : ClipRect(
+                      child: AnimatedScale(
+                        scale: _zoom,
+                        duration: _pinching || _snapping
+                            ? Duration.zero
+                            : Motion.of(context, Motion.medium),
+                        curve: Motion.standard,
+                        child: PlayerVideo(
+                          key: ValueKey(player),
+                          handle: widget.handle,
+                          player: player,
+                          fit: session.videoFit,
+                        ),
+                      ),
+                    ),
             ),
           FadePresence(
             duration: Motion.medium,
@@ -651,46 +681,91 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       fit: StackFit.expand,
       children: [
         _chrome(
-          const IgnorePointer(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: _Shade(height: 130, top: true),
-            ),
-          ),
-        ),
-        _chrome(
-          const IgnorePointer(
-            child: Align(
-              alignment: Alignment.bottomCenter,
-              child: _Shade(height: 220, top: false),
-            ),
+          Stack(
+            fit: StackFit.expand,
+            children: [
+              const IgnorePointer(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: _Shade(height: 130, top: true),
+                ),
+              ),
+              const IgnorePointer(
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: _Shade(height: 220, top: false),
+                ),
+              ),
+              Positioned(
+                key: const ValueKey('header'),
+                left: left + 4,
+                right: right + 12,
+                top: padding.top,
+                height: 56,
+                child: _header(),
+              ),
+              Positioned(
+                key: const ValueKey('progress'),
+                left: left + 16,
+                right: right + 16,
+                bottom: bottom + 60,
+                height: 32,
+                child: _progress(context),
+              ),
+              Positioned(
+                key: const ValueKey('episodes'),
+                left: left + 16,
+                right: right + (widget.onFullscreen == null ? 16 : 68),
+                bottom: bottom + 16,
+                height: 44,
+                child: _episodeStrip(),
+              ),
+              if (widget.onFullscreen case final onFullscreen?)
+                Positioned(
+                  key: const ValueKey('fullscreen'),
+                  right: right + 16,
+                  bottom: bottom + 16,
+                  width: 44,
+                  height: 44,
+                  child: IconButton(
+                    onPressed: () {
+                      setState(_wake);
+                      onFullscreen();
+                    },
+                    icon: const Icon(Icons.fullscreen_rounded),
+                    color: Colors.white,
+                    tooltip: tr('全屏'),
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.white.withValues(alpha: .14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
         Center(
-          child: IgnorePointer(
-            child: AnimatedOpacity(
-              opacity: session.ready && session.paused ? 1 : 0,
-              duration: Motion.of(context, Motion.short),
-              curve: Motion.standard,
-              child: AnimatedScale(
-                scale: session.ready && session.paused ? 1 : .8,
-                duration: Motion.of(context, Motion.short),
-                curve: Motion.enter,
-                child: Container(
-                  width: 72,
-                  height: 72,
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: .35),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.play_arrow_rounded,
-                    size: 44,
-                    color: Colors.white.withValues(alpha: .9),
-                  ),
-                ),
-              ),
-            ),
+          child: FadePresence(
+            scaleFrom: .8,
+            child: session.ready && session.paused
+                ? IgnorePointer(
+                    child: Container(
+                      width: 72,
+                      height: 72,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: .35),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.play_arrow_rounded,
+                        size: 44,
+                        color: Colors.white.withValues(alpha: .9),
+                      ),
+                    ),
+                  )
+                : null,
           ),
         ),
         FadePresence(
@@ -722,14 +797,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             ),
           ),
         Positioned(
-          key: const ValueKey('header'),
-          left: left + 4,
-          right: right + 12,
-          top: padding.top,
-          height: 56,
-          child: _chrome(_header()),
-        ),
-        Positioned(
           left: left,
           right: right,
           bottom: bottom + 140,
@@ -742,47 +809,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                 : null,
           ),
         ),
-        Positioned(
-          key: const ValueKey('progress'),
-          left: left + 16,
-          right: right + 16,
-          bottom: bottom + 60,
-          height: 32,
-          child: _chrome(_progress(context)),
-        ),
-        Positioned(
-          key: const ValueKey('episodes'),
-          left: left + 16,
-          right: right + (widget.onFullscreen == null ? 16 : 68),
-          bottom: bottom + 16,
-          height: 44,
-          child: _chrome(_episodeStrip()),
-        ),
-        if (widget.onFullscreen case final onFullscreen?)
-          Positioned(
-            key: const ValueKey('fullscreen'),
-            right: right + 16,
-            bottom: bottom + 16,
-            width: 44,
-            height: 44,
-            child: _chrome(
-              IconButton(
-                onPressed: () {
-                  setState(_wake);
-                  onFullscreen();
-                },
-                icon: const Icon(Icons.fullscreen_rounded),
-                color: Colors.white,
-                tooltip: tr('全屏'),
-                style: IconButton.styleFrom(
-                  backgroundColor: Colors.white.withValues(alpha: .14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-            ),
-          ),
         Positioned(
           left: left,
           right: right,
@@ -999,6 +1025,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         .clamp(0.0, max);
     final dragging = _dragging;
     final colors = Theme.of(context).colorScheme;
+    final skip = skipTrackFractions(session.skipRange, duration);
     return SliderTheme(
       data: SliderTheme.of(context).copyWith(
         trackHeight: dragging ? 6 : 3,
@@ -1011,7 +1038,11 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           enabledThumbRadius: dragging ? 10 : 6,
         ),
         overlayShape: SliderComponentShape.noOverlay,
-        trackShape: const RoundedRectSliderTrackShape(),
+        trackShape: SkipProgressTrackShape(
+          introFraction: skip.intro,
+          outroFraction: skip.outro,
+          markerColor: colors.primaryFixedDim.withValues(alpha: .72),
+        ),
       ),
       child: ContainedSlider(
         slider: Slider(
