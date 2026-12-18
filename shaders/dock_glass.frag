@@ -13,6 +13,8 @@ uniform vec2 uLensCenter;
 uniform vec2 uLensHalf;
 uniform vec2 uFocusOffset;
 uniform float uPitch;
+uniform float uOpacity;
+uniform float uLeftEdge;
 uniform sampler2D uScene;
 out vec4 fragColor;
 
@@ -21,32 +23,37 @@ const float dockBand = 12.0;
 
 vec3 sampleScene(vec2 point) {
   vec2 uv = (point + uOrigin) * uRatio / uTextureSize;
+#ifdef IMPELLER_TARGET_OPENGLES
+  uv.y = 1.0 - uv.y;
+#endif
   return texture(uScene, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
 }
 
 vec3 substrate(vec2 p, vec2 bend, float depth, float glow) {
   vec2 local = p - 0.5 * uSize;
-  float inset = 0.5 * mod(uSize.x, uPitch);
-  float tab = abs(mod(p.x - inset, uPitch) - 0.5 * uPitch);
+  float tab = abs(mod(p.x - uLeftEdge, uPitch) - 0.5 * uPitch);
   float interior = smoothstep(1.0, 10.0, depth);
   float nearTab = 1.0 - smoothstep(min(14.0, 0.24 * uPitch), 0.5 * uPitch, tab);
   float legibility = interior * (0.34 + 0.66 * nearTab);
   float curve = 1.0 - min(1.0, depth / dockBand);
   vec2 q = p - local * vec2(0.028 + 0.068 * curve * curve, 0.075) + bend * 9.5;
+  float low = clamp((uOpacity - 0.20) / 0.50, 0.0, 1.0);
   vec3 scene = sampleScene(q);
   if (legibility > 0.0) {
     vec2 a = vec2(1.6, 1.6);
     vec2 b = vec2(-1.6, 1.6);
     vec3 soft = sampleScene(q - a) + sampleScene(q + a)
               + sampleScene(q - b) + sampleScene(q + b);
-    scene = mix(scene, soft * 0.25, 0.72 * legibility);
+    scene = mix(scene, soft * 0.25, mix(0.30, 0.72, low) * legibility);
   }
+  float high = clamp((uOpacity - 0.70) / 0.30, 0.0, 1.0);
   float brightness = dot(scene, luma);
   vec3 color = mix(vec3(brightness), scene, 1.12);
-  if (uDark > 0.5) {
-    float density = mix(0.06, 0.30 + 0.48 * brightness, legibility);
-    color = mix(color, vec3(0.105, 0.115, 0.135), density);
-  }
+  vec3 tint = mix(vec3(0.97, 0.98, 0.99), vec3(0.105, 0.115, 0.135), uDark);
+  float density = uDark > 0.5
+      ? mix(0.06, 0.30 + 0.48 * brightness, legibility)
+      : mix(0.02, 0.16, legibility);
+  color = mix(color, tint, mix(density * mix(0.25, 1.0, low), 1.0, high));
   return mix(color, vec3(1.0), glow * 0.09);
 }
 
@@ -63,6 +70,8 @@ void main() {
     return;
   }
   float depth = max(radius - dist, 0.0);
+  vec2 outward = delta / max(0.001, dist);
+  float band = min(radius, mix(dockBand, 9.0, uLens));
   vec2 contact = (point - uTouch) / vec2(58.0, 46.0);
   float glow = uLift * exp(-dot(contact, contact));
   if (uLens < 0.5 && depth >= dockBand) {
@@ -70,8 +79,6 @@ void main() {
     fragColor = vec4(clamp(center, vec3(0.0), vec3(1.0)), 1.0);
     return;
   }
-  vec2 outward = delta / max(0.001, dist);
-  float band = min(radius, mix(dockBand, 9.0, uLens));
   float x = 1.0 - min(1.0, depth / band);
   float x3 = x * x * x;
   float slope = x3 / pow(max(0.001, 1.0 - x3 * x), 0.75);

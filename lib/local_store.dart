@@ -6,9 +6,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_language.dart';
 import 'diary_service.dart';
+import 'dock_preferences.dart';
 import 'download_preferences.dart';
 import 'drama_skip_range.dart';
 import 'follow_state.dart';
+import 'header_preferences.dart';
 import 'local_files.dart';
 import 'local_profiles.dart';
 import 'local_snapshot.dart';
@@ -17,6 +19,8 @@ import 'page_animation.dart';
 import 'playback_preferences.dart';
 import 'theme_color.dart';
 import 'webdav_sync_data.dart';
+
+enum SyncChange { deferred, progress, edit }
 
 const _usersFile = LocalFiles.marker;
 const _settingsFile = 'settings.json';
@@ -148,7 +152,7 @@ class LocalStore extends ChangeNotifier {
   Map<String, FollowState> _followStates = {};
   Map<String, FollowCheck> _followChecks = {};
   SyncMeta _syncMeta = const SyncMeta();
-  final List<void Function(bool immediate)> _syncListeners = [];
+  final List<void Function(SyncChange change)> _syncListeners = [];
   Map<String, Object?> _settings = {};
   Map<String, Object?> _userSettings = {};
   Future<void> _writes = Future<void>.value();
@@ -168,6 +172,8 @@ class LocalStore extends ChangeNotifier {
   List<Drama>? _cachedFavorites;
   PlaybackPreferences? _cachedPlayback;
   DownloadPreferences? _cachedDownload;
+  DockPreferences? _cachedDock;
+  HeaderPreferences? _cachedHeader;
   LocalProfile? _cachedProfile;
   List<SourceSite>? _cachedSources;
   List<SourceSite>? _cachedSourceValues;
@@ -183,6 +189,8 @@ class LocalStore extends ChangeNotifier {
     _cachedFavorites = null;
     _cachedPlayback = null;
     _cachedDownload = null;
+    _cachedDock = null;
+    _cachedHeader = null;
     _cachedProfile = null;
     _cachedSources = null;
     _cachedSourceValues = null;
@@ -208,6 +216,8 @@ class LocalStore extends ChangeNotifier {
     sideBarExpanded,
     desktopSidebar,
     pageAnimation,
+    dockPreferences,
+    headerPreferences,
     source,
     SourceSite.values,
   );
@@ -484,18 +494,18 @@ class LocalStore extends ChangeNotifier {
     if (configChanged) _appConfig.emit();
   }
 
-  void addSyncListener(void Function(bool immediate) listener) {
+  void addSyncListener(void Function(SyncChange change) listener) {
     _syncListeners.add(listener);
   }
 
-  void removeSyncListener(void Function(bool immediate) listener) {
+  void removeSyncListener(void Function(SyncChange change) listener) {
     _syncListeners.remove(listener);
   }
 
-  void _notifySync({required bool immediate}) {
+  void _notifySync([SyncChange change = SyncChange.edit]) {
     if (_disposed) return;
     for (final listener in List.of(_syncListeners)) {
-      listener(immediate);
+      listener(change);
     }
   }
 
@@ -746,6 +756,10 @@ class LocalStore extends ChangeNotifier {
   bool get historyTab => _backupFlag('historyTab');
   bool get exploreBanner => _backupFlag('exploreBanner');
   bool get pureBlack => _backupFlag('pureBlack');
+  DockPreferences get dockPreferences =>
+      _cachedDock ??= DockPreferences.fromJson(_map(_settings['dock']));
+  HeaderPreferences get headerPreferences =>
+      _cachedHeader ??= HeaderPreferences.fromJson(_map(_settings['header']));
   bool get translateContent => _backupFlag('translateContent');
   bool get blurCoversButton => _backupFlag('blurCoversButton');
   String get blurCoversLaunch => switch (_settings['blurCoversLaunch']) {
@@ -943,7 +957,7 @@ class LocalStore extends ChangeNotifier {
         ),
       );
       _notify();
-      _notifySync(immediate: true);
+      _notifySync();
     });
   }
 
@@ -968,7 +982,7 @@ class LocalStore extends ChangeNotifier {
         ),
       );
       _notify();
-      _notifySync(immediate: true);
+      _notifySync();
     });
   }
 
@@ -1001,7 +1015,7 @@ class LocalStore extends ChangeNotifier {
         );
       }
       _notify();
-      _notifySync(immediate: true);
+      _notifySync();
     });
   }
 
@@ -1119,6 +1133,10 @@ class LocalStore extends ChangeNotifier {
   Future<void> setHistoryTab(bool value) => _setting('historyTab', value);
   Future<void> setExploreBanner(bool value) => _setting('exploreBanner', value);
   Future<void> setPureBlack(bool value) => _setting('pureBlack', value);
+  Future<void> setDockPreferences(DockPreferences value) =>
+      _setting('dock', value.toJson());
+  Future<void> setHeaderPreferences(HeaderPreferences value) =>
+      _setting('header', value.toJson());
   Future<void> setTranslateContent(bool value) =>
       _setting('translateContent', value);
   Future<void> setBlurCoversButton(bool value) =>
@@ -1229,7 +1247,7 @@ class LocalStore extends ChangeNotifier {
         ),
       );
       _notify();
-      _notifySync(immediate: true);
+      _notifySync();
     });
   }
 
@@ -1356,7 +1374,7 @@ class LocalStore extends ChangeNotifier {
         ),
       );
       _notify();
-      _notifySync(immediate: true);
+      _notifySync();
     });
   }
 
@@ -1387,7 +1405,7 @@ class LocalStore extends ChangeNotifier {
       if (!changed) return;
       await _saveFavorites(_favorites, states);
       _notify();
-      _notifySync(immediate: true);
+      _notifySync();
     });
   }
 
@@ -1443,7 +1461,7 @@ class LocalStore extends ChangeNotifier {
       if (!changed) return;
       await _saveFavorites(_favorites, states);
       _notify();
-      _notifySync(immediate: false);
+      _notifySync(SyncChange.deferred);
     });
   }
 
@@ -1513,7 +1531,7 @@ class LocalStore extends ChangeNotifier {
         changed = true;
       }
       if (changed) _notify();
-      _notifySync(immediate: !quiet);
+      _notifySync(SyncChange.progress);
     });
   }
 
@@ -1533,7 +1551,7 @@ class LocalStore extends ChangeNotifier {
         ),
       );
       _notify();
-      _notifySync(immediate: true);
+      _notifySync();
     });
   }
 
@@ -1558,7 +1576,7 @@ class LocalStore extends ChangeNotifier {
       );
       await _saveSyncMeta(_syncMeta.copyWith(historyDeletedAt: historyDeleted));
       _notify();
-      _notifySync(immediate: true);
+      _notifySync();
     });
   }
 
@@ -1606,12 +1624,14 @@ class LocalStore extends ChangeNotifier {
       }
       if (history != null) await _saveHistory(history.values);
       _notify();
-      _notifySync(immediate: false);
+      _notifySync(SyncChange.deferred);
     });
   }
 
+  Future<void> waitForPendingWrites() => _writes.catchError((Object _) {});
+
   Future<SyncSnapshot> exportSyncSnapshot() async {
-    await _writes.catchError((Object _) {});
+    await waitForPendingWrites();
     if (locked) throw StateError(tr('当前用户已锁定，无法同步'));
     final history = _history.values.toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -1628,10 +1648,11 @@ class LocalStore extends ChangeNotifier {
   Future<bool> applySyncSnapshot(
     SyncSnapshot snapshot, {
     required int epoch,
+    bool Function()? stillCurrent,
   }) async {
     var applied = false;
     await _queue(() async {
-      if (locked || epoch != _epoch) return;
+      if (locked || epoch != _epoch || stillCurrent?.call() == false) return;
       final favorites = {
         for (final drama in snapshot.favorites) drama.id: drama,
       };
@@ -1851,6 +1872,8 @@ class LocalStore extends ChangeNotifier {
       'language': language,
       'themeColor': themeColor.name,
       'blurCoversLaunch': blurCoversLaunch,
+      'dock': dockPreferences.toJson(),
+      'header': headerPreferences.toJson(),
       'forceLogin': forceLogin,
       'sourceSwitches': _map(_settings['sourceSwitches']),
       'sourceOrder': sourceOrder,
@@ -1890,6 +1913,14 @@ class LocalStore extends ChangeNotifier {
     if (data.containsKey('blurCoversLaunch') &&
         !coverBlurLaunchModes.containsKey(data['blurCoversLaunch'])) {
       throw FormatException(tr('备份封面模糊设置无效'));
+    }
+    if (data.containsKey('dock') &&
+        !DockPreferences.isValidBackupJson(data['dock'])) {
+      throw FormatException(tr('备份底栏设置无效'));
+    }
+    if (data.containsKey('header') &&
+        !HeaderPreferences.isValidBackupJson(data['header'])) {
+      throw FormatException(tr('备份顶栏设置无效'));
     }
     if (data.containsKey('forceLogin') && data['forceLogin'] is! bool) {
       throw FormatException(tr('备份登录设置无效'));
@@ -2020,6 +2051,14 @@ class LocalStore extends ChangeNotifier {
           'blurCoversLaunch': mode
         else if (data['blurCoversOnLaunch'] case final bool launch)
           'blurCoversLaunch': launch ? 'all' : 'off',
+        if (data['dock'] case final Map dock)
+          'dock': DockPreferences.fromJson(
+            Map<String, dynamic>.from(dock),
+          ).toJson(),
+        if (data['header'] case final Map header)
+          'header': HeaderPreferences.fromJson(
+            Map<String, dynamic>.from(header),
+          ).toJson(),
       },
       _usersFile: {
         'profiles': [for (final profile in profiles) profile.toJson()],
