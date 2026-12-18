@@ -154,6 +154,44 @@ def upstream_titles(revision):
     return titles
 
 
+def published_changelog_titles():
+    """已写进更新日志的条目，用于去重（上游会往自己的节里持续追加）。"""
+    titles = set()
+    text = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
+    for block in re.findall(r'^## [0-9].*?(?=^## |\Z)', text, re.S | re.M):
+        for line in block.splitlines():
+            raw = line.strip()
+            if raw.startswith('- '):
+                titles.add(raw[2:50])
+    return titles
+
+
+def resolve_changelog_conflict():
+    """两侧各自在顶部追加新节造成的冲突：保留本侧历史，收集上游条目供新版本节使用。"""
+    path = ROOT / 'CHANGELOG.md'
+    lines = path.read_text(encoding='utf-8').split('\n')
+    kept, theirs, i = [], [], 0
+    while i < len(lines):
+        if lines[i].startswith('<<<<<<<'):
+            middle = lines.index('=======', i)
+            end = next(n for n in range(middle, len(lines)) if lines[n].startswith('>>>>>>>'))
+            kept.extend(lines[i + 1:middle])
+            theirs.extend(line.strip() for line in lines[middle + 1:end]
+                          if line.strip().startswith('- '))
+            i = end + 1
+            continue
+        kept.append(lines[i])
+        i += 1
+    path.write_text('\n'.join(kept), encoding='utf-8')
+    seen, fresh = published_changelog_titles(), []
+    for line in theirs:
+        if line[2:50] in seen:
+            continue
+        seen.add(line[2:50])
+        fresh.append(line[2:])
+    return fresh
+
+
 def setup_environment():
     """把 Flutter、Go 工具链与 Android SDK 写进进程环境，后续所有命令继承。"""
     flutter_bin = Path.home() / 'flutter' / 'bin'
@@ -221,6 +259,7 @@ def main():
           f'当前版本 {base}+{build} 发布状态 {already_published}', flush=True)
 
     notes_titles = []
+    notes_entries = []
     if incoming:
         code, text = run(['git', 'merge-tree', '--write-tree', '--name-only',
                           'HEAD', f'{UPSTREAM_REMOTE}/main'], check=False)
@@ -231,19 +270,32 @@ def main():
                 if not line.strip():
                     break
                 conflicts.append(line.strip())
-            print('[CONFLICT] 上游合并存在冲突，按约定不合并、不发布，等待人工处理：', flush=True)
-            for line in conflicts[:30]:
-                print('  - ' + line, flush=True)
-            return 2
+            if set(conflicts) != {'CHANGELOG.md'}:
+                print('[CONFLICT] 上游合并存在冲突，按约定不合并、不发布，等待人工处理：', flush=True)
+                for line in conflicts[:30]:
+                    print('  - ' + line, flush=True)
+                return 2
+            print('[INFO] 冲突仅在 CHANGELOG.md，是两侧各自追加新节的必然冲突，'
+                  '自动保留本侧历史并把上游条目并入新版本节', flush=True)
 
         before = run(['git', 'rev-parse', 'HEAD'])[1].strip()
+        merge_message = f'Merge {UPSTREAM_REMOTE}/main: 同步上游改动'
         code, _ = run(['git', '-c', 'user.name=' + author()[0], '-c', 'user.email=' + author()[1],
-                       'merge', '--no-ff', '-m',
-                       f'Merge {UPSTREAM_REMOTE}/main: 同步上游改动',
+                       'merge', '--no-ff', '--no-commit', '-m', merge_message,
                        f'{UPSTREAM_REMOTE}/main'], check=False)
         if code != 0:
+            _, conflicted = run(['git', 'diff', '--name-only', '--diff-filter=U'], check=False)
+            if set(conflicted.split()) - {'CHANGELOG.md'}:
+                run(['git', 'merge', '--abort'], check=False)
+                report('MERGE', '实际合并出现 CHANGELOG 之外的冲突，已回滚，等待人工处理')
+            notes_entries = resolve_changelog_conflict()
+            run(['git', 'add', 'CHANGELOG.md'], check=False)
+        code, _ = run(['git', '-c', 'user.name=' + author()[0], '-c', 'user.email=' + author()[1],
+                       'commit', '-q', '-m', merge_message], check=False)
+        if code != 0:
             run(['git', 'merge', '--abort'], check=False)
-            report('MERGE', '预演无冲突但实际合并失败，已回滚，等待人工处理')
+            run(['git', 'reset', '--hard', before], check=False)
+            report('MERGE', '合并提交失败，已回滚，等待人工处理')
         notes_titles = upstream_titles(f'{before}..{UPSTREAM_REMOTE}/main')
         print(f'[INFO] 已合并上游 {incoming} 个提交', flush=True)
     else:
@@ -287,7 +339,7 @@ def main():
         return 0
 
     if already_published:
-        titles = notes_titles if incoming else changelog_section(base, build)
+        titles = (notes_entries or notes_titles) if incoming else changelog_section(base, build)
         if incoming:
             base = bump_patch(base)
         build += 1
