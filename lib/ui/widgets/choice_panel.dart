@@ -3,9 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
-import '../../page_animation.dart';
 import '../app_scope.dart';
-import '../shell/page_transition.dart';
+import '../shell/app_shell.dart';
+import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import 'focus_ring.dart';
 import 'translated_text.dart';
@@ -75,18 +75,22 @@ Future<T?> showChoicePanel<T>({
   );
   switch (form) {
     case FormFactor.phone:
-      return showModalBottomSheet<T>(
-        context: context,
-        useRootNavigator: true,
-        sheetAnimationStyle:
-            Motion.reduced(context) ||
-                PageAnimationScope.of(context) == PageAnimation.none
-            ? AnimationStyle.noAnimation
-            : const AnimationStyle(
-                duration: Motion.long,
-                curve: Curves.easeInOutCubic,
-                reverseCurve: Curves.easeInOutCubic,
-              ),
+      final navigator = Navigator.of(context, rootNavigator: true);
+      final labels = MaterialLocalizations.of(context);
+      final route = ModalBottomSheetRoute<T>(
+        capturedThemes: InheritedTheme.capture(
+          from: context,
+          to: navigator.context,
+        ),
+        barrierLabel: labels.scrimLabel,
+        barrierOnTapHint: labels.scrimOnTapHint(labels.bottomSheetLabel),
+        modalBarrierColor: Theme.of(context).bottomSheetTheme.modalBarrierColor,
+        sheetAnimationStyle: AnimationStyle(
+          duration: Motion.of(context, Motion.medium),
+          reverseDuration: Motion.of(context, Motion.short),
+          curve: Motion.enter,
+          reverseCurve: Motion.exit,
+        ),
         isScrollControlled: true,
         showDragHandle: true,
         useSafeArea: true,
@@ -94,6 +98,10 @@ Future<T?> showChoicePanel<T>({
         backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
         builder: panel,
       );
+      final bars = context.getInheritedWidgetOfExactType<ShellBars>();
+      final result = navigator.push(route);
+      bars?.onChoiceSheet(route);
+      return result;
     case FormFactor.pad || FormFactor.window:
       return showAnchoredPanel<T>(
         context: context,
@@ -108,7 +116,7 @@ Future<T?> showChoicePanel<T>({
           context,
         ).modalBarrierDismissLabel,
         barrierColor: Colors.black54,
-        transitionDuration: const Duration(milliseconds: 220),
+        transitionDuration: Motion.of(context, Motion.medium),
         pageBuilder: (context, _, _) => Align(
           alignment: Alignment.centerRight,
           child: Material(
@@ -121,12 +129,19 @@ Future<T?> showChoicePanel<T>({
             ),
           ),
         ),
-        transitionBuilder: (_, animation, _, child) => SlideTransition(
-          position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(
-            CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-          ),
-          child: child,
-        ),
+        transitionBuilder: (context, animation, secondaryAnimation, child) {
+          final curved = animation.drive(CurveTween(curve: Motion.enter));
+          return FadeTransition(
+            opacity: curved,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0.08, 0),
+                end: Offset.zero,
+              ).animate(curved),
+              child: child,
+            ),
+          );
+        },
       );
   }
 }
@@ -136,6 +151,7 @@ Future<T?> showAnchoredPanel<T>({
   required double width,
   required WidgetBuilder builder,
   ThemeData? theme,
+  bool menu = false,
 }) {
   final navigator = Navigator.of(context);
   final overlay = navigator.overlay!.context.findRenderObject()! as RenderBox;
@@ -147,6 +163,12 @@ Future<T?> showAnchoredPanel<T>({
       width: width,
       builder: builder,
       theme: theme,
+      menu: menu,
+      transitionDuration: Motion.of(
+        context,
+        menu ? Motion.short : Motion.medium,
+      ),
+      reverseTransitionDuration: Motion.of(context, Motion.short),
       barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     ),
   );
@@ -255,7 +277,6 @@ class _ChoicePanel<T> extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: FocusRing(
-                radius: 999,
                 child: TextButton.icon(
                   onPressed: () {
                     Navigator.pop(context);
@@ -294,8 +315,8 @@ class _ChoiceCell<T> extends StatelessWidget {
       radius: radius,
       child: Material(
         color: selected ? colors.secondaryContainer : Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(radius),
+        shape: smoothShape(
+          radius,
           side: selected
               ? BorderSide.none
               : BorderSide(color: colors.outlineVariant),
@@ -355,12 +376,20 @@ class _AnchoredRoute<T> extends PopupRoute<T> {
     required this.width,
     required this.builder,
     this.theme,
+    required this.menu,
+    required this.transitionDuration,
+    required this.reverseTransitionDuration,
     required this.barrierLabel,
   });
   final Rect anchor;
   final double width;
   final WidgetBuilder builder;
   final ThemeData? theme;
+  final bool menu;
+  @override
+  final Duration transitionDuration;
+  @override
+  final Duration reverseTransitionDuration;
   @override
   final String barrierLabel;
 
@@ -369,38 +398,55 @@ class _AnchoredRoute<T> extends PopupRoute<T> {
   @override
   bool get barrierDismissible => true;
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 150);
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (menu) return child;
+    final curved = animation.drive(CurveTween(curve: Motion.enter));
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, .025),
+          end: Offset.zero,
+        ).animate(curved),
+        child: child,
+      ),
+    );
+  }
 
   @override
   Widget buildPage(BuildContext context, _, _) {
     final activeTheme = theme ?? Theme.of(context);
     final colors = activeTheme.colorScheme;
-    final panel = Material(
-      color: colors.surfaceContainerHigh,
+    Widget panel = Material(
+      color: menu ? const Color(0xFF222226) : colors.surfaceContainerHigh,
       elevation: 6,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: colors.outlineVariant),
-      ),
+      shape: menu
+          ? smoothShape(12)
+          : smoothShape(16, side: BorderSide(color: colors.outlineVariant)),
       clipBehavior: Clip.antiAlias,
       child: Builder(builder: builder),
     );
+    if (menu) {
+      final curved = animation!.drive(CurveTween(curve: Motion.standard));
+      panel = FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          alignment: Alignment.bottomRight,
+          scale: Tween(begin: .92, end: 1.0).animate(curved),
+          child: panel,
+        ),
+      );
+    }
     return CustomSingleChildLayout(
       delegate: _AnchoredLayout(anchor, width),
       child: theme != null ? Theme(data: activeTheme, child: panel) : panel,
     );
   }
-
-  @override
-  Widget buildTransitions(
-    BuildContext context,
-    Animation<double> animation,
-    _,
-    Widget child,
-  ) => FadeTransition(
-    opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
-    child: child,
-  );
 }
 
 class _AnchoredLayout extends SingleChildLayoutDelegate {

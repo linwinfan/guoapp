@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -11,10 +13,13 @@ import '../../source_modules.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../settings/settings_rows.dart';
+import '../widgets/desktop_page_header.dart';
+import '../widgets/destructive_confirmation.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/drama_tile.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/frosted_header.dart';
+import '../widgets/motion/list_motion.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/page_header.dart';
 import '../widgets/pull_refresh.dart';
@@ -48,14 +53,37 @@ class FollowPage extends StatefulWidget {
 
 class _FollowPageState extends State<FollowPage> {
   final _query = TextEditingController();
+  final _searchFocus = FocusNode();
   final _refreshButton = FocusNode();
   final _editButton = FocusNode();
-  final _entered = <Object>{};
-  final _gridColumns = GridColumnsRef();
+  final _sectionColumns = <GridColumnsRef>[];
   var _source = '';
+
+  GridColumnsRef _columnsFor(int section) {
+    while (_sectionColumns.length <= section) {
+      _sectionColumns.add(GridColumnsRef());
+    }
+    return _sectionColumns[section];
+  }
+
   Set<String>? _selection;
   Future<void>? _refreshing;
   late Listenable _listenable = _buildListenable();
+  int? _entriesRevision;
+  List<FollowEntry> _entries = const [];
+
+  List<FollowEntry> _groupedEntries(List<Drama> follows) {
+    final store = widget.store;
+    if (_entriesRevision != store.libraryRevision) {
+      _entries = groupFollowedDramas(
+        follows,
+        stateOf: store.following,
+        watchOf: store.watched,
+      );
+      _entriesRevision = store.libraryRevision;
+    }
+    return _entries;
+  }
 
   Listenable _buildListenable() => Listenable.merge([
     widget.store,
@@ -66,6 +94,7 @@ class _FollowPageState extends State<FollowPage> {
   @override
   void didUpdateWidget(FollowPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.store != widget.store) _entriesRevision = null;
     if (oldWidget.store != widget.store ||
         oldWidget.updater != widget.updater) {
       _listenable = _buildListenable();
@@ -75,6 +104,7 @@ class _FollowPageState extends State<FollowPage> {
   @override
   void dispose() {
     _query.dispose();
+    _searchFocus.dispose();
     _refreshButton.dispose();
     _editButton.dispose();
     super.dispose();
@@ -158,7 +188,7 @@ class _FollowPageState extends State<FollowPage> {
     openDramaDetail(context, widget.store, entry.displayDrama);
   }
 
-  Future<void> _unfollow(List<FollowEntry> selected) async {
+  Future<void> _unfollow(_View view, List<FollowEntry> selected) async {
     final ids = {for (final entry in selected) ...entry.followedIds};
     if (ids.isEmpty) return;
     final hasSeries = ids.length > selected.length;
@@ -168,40 +198,28 @@ class _FollowPageState extends State<FollowPage> {
         ? tr('取消追剧该系列（共 {0} 季）？', [ids.length])
         : tr('取消追剧 {0} 项（共 {1} 季）？', [selected.length, ids.length]);
     final content = hasSeries ? tr('将取消所选系列中全部已追季，观看记录会保留。') : tr('观看记录会保留。');
-    final colors = Theme.of(context).colorScheme;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(content),
-        actions: [
-          FocusRing(
-            radius: 20,
-            child: TextButton(
-              autofocus: true,
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(tr('取消')),
-            ),
-          ),
-          FocusRing(
-            radius: 20,
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: colors.error,
-                foregroundColor: colors.onError,
-              ),
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(tr('取消追剧')),
-            ),
-          ),
-        ],
-      ),
+    final confirmed = await showDestructiveConfirmation(
+      context,
+      title: title,
+      message: content,
+      action: tr('取消追剧'),
     );
     if (confirmed != true || !mounted) return;
     await saveSetting(context, () => widget.store.removeFavorites(ids));
     if (!mounted) return;
     setState(() => _selection = null);
-    _keepFocus(widget.entryFocus);
+    restoreListFocus(
+      context,
+      this,
+      [
+        for (final updated in [true, false])
+          for (final entry in view.shown)
+            if (entry.hasUpdates == updated) entry.key,
+      ],
+      view.selection!,
+      fallback: [widget.entryFocus],
+      onEmpty: widget.onExitUp,
+    );
   }
 
   @override
@@ -211,11 +229,7 @@ class _FollowPageState extends State<FollowPage> {
       final follows = widget.store.favorites;
       final sources = followedSources(follows);
       final source = sources.any((site) => site.id == _source) ? _source : '';
-      final entries = groupFollowedDramas(
-        follows,
-        stateOf: widget.store.following,
-        watchOf: widget.store.watched,
-      );
+      final entries = _groupedEntries(follows);
       final shown = [
         for (final entry in entries)
           if ((source.isEmpty || entry.source == source) &&
@@ -238,7 +252,8 @@ class _FollowPageState extends State<FollowPage> {
         },
         child: switch (AppScope.formFactorOf(context)) {
           FormFactor.phone => _phone(context, view),
-          FormFactor.pad || FormFactor.window => _wide(context, view),
+          FormFactor.pad => _wide(context, view),
+          FormFactor.window => _desktop(context, view),
           FormFactor.television => _television(context, view),
         },
       );
@@ -254,11 +269,7 @@ class _FollowPageState extends State<FollowPage> {
     onSubmitted: (_) {},
     letterKeyboard: widget.store.televisionKeyboard,
     matches: (query) async {
-      final entries = groupFollowedDramas(
-        widget.store.favorites,
-        stateOf: widget.store.following,
-        watchOf: widget.store.watched,
-      );
+      final entries = _groupedEntries(widget.store.favorites);
       return {
         for (final entry in entries)
           if (matchesFollowEntry(entry, query)) entry.displayDrama.title,
@@ -272,7 +283,6 @@ class _FollowPageState extends State<FollowPage> {
     IconData? icon,
     FocusNode? focusNode,
   }) => FocusRing(
-    radius: 20,
     child: icon == null
         ? TextButton(
             focusNode: focusNode,
@@ -300,7 +310,6 @@ class _FollowPageState extends State<FollowPage> {
           ? tr('检查中 {0}/{1}', [updater.manualCompleted, total])
           : tr('检查中');
       return FocusRing(
-        radius: 20,
         child: TextButton.icon(
           focusNode: _refreshButton,
           onPressed: updater.cancelRefresh,
@@ -312,9 +321,22 @@ class _FollowPageState extends State<FollowPage> {
         ),
       );
     }
+    final refresh = _hasRefreshTargets(view)
+        ? () => _refresh(view.source)
+        : null;
+    if (AppScope.formFactorOf(context) == FormFactor.window) {
+      return Tooltip(
+        message: tr('刷新'),
+        child: DesktopToolbarButton(
+          onPressed: refresh,
+          horizontalPadding: 0,
+          child: const Icon(Icons.refresh_rounded, size: 20),
+        ),
+      );
+    }
     return _textButton(
       tr('刷新'),
-      _hasRefreshTargets(view) ? () => _refresh(view.source) : null,
+      refresh,
       icon: icon ? Icons.refresh_rounded : null,
       focusNode: _refreshButton,
     );
@@ -327,40 +349,59 @@ class _FollowPageState extends State<FollowPage> {
     focusNode: _editButton,
   );
 
-  Widget _selectAll(_View view) {
+  Widget _selectAll(_View view, {bool desktop = false}) {
     final all = _ids(view);
     final everything = view.selection!.length == all.length;
-    return _textButton(
-      everything ? tr('取消全选') : tr('全选'),
-      () => setState(() => _selection = everything ? {} : all),
-    );
+    final label = everything ? tr('取消全选') : tr('全选');
+    void toggle() => setState(() => _selection = everything ? {} : all);
+    if (desktop) {
+      return DesktopToolbarButton(
+        onPressed: all.isEmpty ? null : toggle,
+        child: Text(all.isEmpty ? tr('全选') : label),
+      );
+    }
+    return _textButton(label, toggle);
   }
 
-  Widget _unfollowButton(_View view) {
+  Widget _unfollowButton(_View view, {bool desktop = false}) {
     final colors = Theme.of(context).colorScheme;
     final selection = view.selection!;
     final selected = [
       for (final entry in view.shown)
         if (selection.contains(entry.key)) entry,
     ];
+    final onPressed = selected.isEmpty ? null : () => _unfollow(view, selected);
+    if (desktop) {
+      return DesktopToolbarButton(
+        color: colors.error,
+        onPressed: onPressed,
+        child: Text(tr('取消追剧')),
+      );
+    }
     return FocusRing(
-      radius: 20,
       child: FilledButton.icon(
         style: FilledButton.styleFrom(
           backgroundColor: colors.error,
           foregroundColor: colors.onError,
         ),
-        onPressed: selected.isEmpty ? null : () => _unfollow(selected),
+        onPressed: onPressed,
         icon: const Icon(Icons.bookmark_remove_outlined, size: 18),
         label: Text(tr('取消追剧')),
       ),
     );
   }
 
-  List<Widget> _editActions(_View view) => [
-    _selectAll(view),
-    _unfollowButton(view),
-    _textButton(tr('完成'), _finishEditing),
+  List<Widget> _editActions(_View view, {bool desktop = false}) => [
+    _selectAll(view, desktop: desktop),
+    _unfollowButton(view, desktop: desktop),
+    if (desktop)
+      DesktopToolbarButton(
+        color: Theme.of(context).colorScheme.primary,
+        onPressed: _finishEditing,
+        child: Text(tr('完成')),
+      )
+    else
+      _textButton(tr('完成'), _finishEditing),
   ];
 
   Widget _title(String text, double size) => Semantics(
@@ -498,6 +539,53 @@ class _FollowPageState extends State<FollowPage> {
               ),
               child: SizedBox(height: 48, child: _unfollowButton(view)),
             ),
+    );
+  }
+
+  Widget _desktop(BuildContext context, _View view) {
+    final selection = view.selection;
+    return Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: _content(
+          context,
+          view,
+          inset: DesktopPageHeader.inset,
+          header: [
+            DesktopPageHeader(
+              title: selection == null
+                  ? tr('追剧')
+                  : tr('已选择 {0} 部', [selection.length]),
+              search: selection == null
+                  ? DesktopSearchField(
+                      controller: _query,
+                      focusNode: _searchFocus,
+                      hint: tr('搜索追剧'),
+                    )
+                  : null,
+              actions: selection == null
+                  ? [
+                      ?_refreshButtonFor(view),
+                      DesktopToolbarButton(
+                        onPressed: view.shown.isEmpty ? null : _startEditing,
+                        child: Text(tr('编辑')),
+                      ),
+                    ]
+                  : _editActions(view, desktop: true),
+            ),
+            if (view.sources.length >= 2)
+              DesktopSegmentedControl(
+                keyPrefix: 'follow-source',
+                selected: view.source,
+                onSelected: (id) => setState(() => _source = id),
+                options: {
+                  '': tr('全部'),
+                  for (final site in view.sources) site.id: site.name,
+                },
+              ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -666,99 +754,104 @@ class _FollowPageState extends State<FollowPage> {
         view.selection == null &&
         widget.updater?.supportsRefresh == true &&
         _hasRefreshTargets(view);
-    final delegate = AdaptivePosterGridDelegate.progress(
-      context,
-      columnsRef: _gridColumns,
-    );
-    final scroll = CustomScrollView(
-      dragStartBehavior: AppScope.dragStartOf(context),
-      physics: pullable ? const AlwaysScrollableScrollPhysics() : null,
-      slivers: [
-        SliverPadding(
-          padding: EdgeInsets.only(top: top),
-          sliver: SliverList.list(children: header),
-        ),
-        if (view.shown.isEmpty)
-          SliverFillRemaining(
-            hasScrollBody: false,
-            child: FadeSwitcher(
-              scale: true,
-              child: StatusView(
-                key: ValueKey(view.follows.isEmpty),
-                title: view.follows.isEmpty ? tr('还没有追剧') : tr('没有匹配的追剧'),
-                message: view.follows.isEmpty
-                    ? missingSourceHint(
-                            widget.store.missingSourceRecords().follows,
-                            tr('部追剧'),
-                          ) ??
-                          (widget.store.canBrowse
-                              ? null
-                              : tr('当前用户已关闭发现与搜索，可由管理员在剧集详情页「为其他用户追剧」添加。'))
-                    : null,
-                icon: view.follows.isEmpty
-                    ? Icons.bookmark_border_rounded
-                    : Icons.search_off_rounded,
-              ),
-            ),
-          )
-        else ...[
-          for (final (label, dramas) in sections) ...[
-            if (label != null)
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(inset + 4, 12, inset, 10),
-                sliver: SliverToBoxAdapter(
-                  child: Semantics(
-                    header: true,
-                    child: Text.rich(
-                      TextSpan(
-                        text: label,
-                        children: [
-                          TextSpan(
-                            text: '  ${dramas.length}',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.onSurfaceVariant,
-                            ),
+    final desktop = AppScope.formFactorOf(context) == FormFactor.window;
+    final hasFilters = view.sources.length >= 2;
+    final sectionSlivers = <Widget>[];
+    var waveBase = 0;
+    for (final (section, (label, dramas)) in sections.indexed) {
+      final columnsRef = _columnsFor(section);
+      final cols = math.max(1, columnsRef.value);
+      final topRow = columnsRef.topRow;
+      final sectionWave = waveBase;
+      final gridWaveBase = topRow > 0
+          ? 0
+          : sectionWave + (label != null ? 1 : 0);
+      if (label != null) {
+        sectionSlivers.add(
+          SliverPadding(
+            padding: desktop
+                ? DesktopPageHeader.sectionPadding(
+                    first: section == 0,
+                    hasFilters: hasFilters,
+                  )
+                : EdgeInsets.fromLTRB(inset + 4, 12, inset, 10),
+            sliver: SliverToBoxAdapter(
+              child: StaggerWave(
+                wave: sectionWave,
+                child: Semantics(
+                  header: true,
+                  child: Text.rich(
+                    TextSpan(
+                      text: label,
+                      children: [
+                        TextSpan(
+                          text: '  ${dramas.length}',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                           ),
-                        ],
-                      ),
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                      ),
+                        ),
+                      ],
+                    ),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
               ),
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(
-                inset,
-                label == null ? 12 : 0,
-                inset,
-                0,
+            ),
+          ),
+        );
+      }
+      sectionSlivers.add(
+        SliverPadding(
+          key: ValueKey(dramas.first.hasUpdates),
+          padding: EdgeInsets.fromLTRB(
+            inset,
+            label != null
+                ? 0
+                : (desktop
+                      ? DesktopPageHeader.contentGap(hasFilters: hasFilters)
+                      : 12),
+            inset,
+            0,
+          ),
+          sliver: ListMotion(
+            focusOwner: AppScope.of(context).television ? this : null,
+            filter: (view.source, _query.text, widget.store.profile.id),
+            ids: dramas.map((entry) => entry.key),
+            builder: (changes) => SliverGrid.builder(
+              findChildIndexCallback: changes.indexOf,
+              gridDelegate: AdaptivePosterGridDelegate.progress(
+                context,
+                columnsRef: columnsRef,
               ),
-              sliver: SliverGrid.builder(
-                gridDelegate: delegate,
-                itemCount: dramas.length,
-                itemBuilder: (context, index) {
-                  final entry = dramas[index];
-                  return Focus(
+              itemCount: dramas.length,
+              itemBuilder: (context, index) {
+                final entry = dramas[index];
+                final currentCols = math.max(1, columnsRef.value);
+                final relRow = math.max(
+                  0,
+                  (index ~/ currentCols) - columnsRef.topRow,
+                );
+                final wave = gridWaveBase + relRow + (index % currentCols);
+                return changes.item(
+                  StaggerWave(
                     key: ValueKey(entry.key),
-                    canRequestFocus: false,
-                    skipTraversal: true,
-                    onKeyEvent: (_, event) => wrapGridRow(
-                      index,
-                      _gridColumns.value,
-                      dramas.length,
-                      event,
-                    ),
-                    child: EnterOnce(
-                      id: entry.key,
-                      played: _entered,
-                      index: index,
+                    wave: wave,
+                    child: Focus(
+                      canRequestFocus: false,
+                      skipTraversal: true,
+                      onKeyEvent: (_, event) => wrapGridRow(
+                        index,
+                        columnsRef.value,
+                        dramas.length,
+                        event,
+                      ),
                       child: _poster(
                         context,
                         entry,
@@ -766,28 +859,73 @@ class _FollowPageState extends State<FollowPage> {
                         focusNode: entry == first ? widget.entryFocus : null,
                       ),
                     ),
-                  );
-                },
+                  ),
+                  position: columnsRef.position,
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      final totalRows = (dramas.length + cols - 1) ~/ cols;
+      final visibleRows = math.max(0, totalRows - topRow);
+      waveBase += (topRow > 0 ? 0 : (label != null ? 1 : 0)) + visibleRows;
+    }
+    final scroll = StaggerScope(
+      trigger: view.source,
+      child: CustomScrollView(
+        dragStartBehavior: AppScope.dragStartOf(context),
+        physics: pullable ? const AlwaysScrollableScrollPhysics() : null,
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.only(top: top),
+            sliver: SliverList.list(children: header),
+          ),
+          if (view.shown.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: StaggerWave(
+                wave: 0,
+                child: FadeSwitcher(
+                  scale: true,
+                  child: StatusView(
+                    key: ValueKey(view.follows.isEmpty),
+                    title: view.follows.isEmpty ? tr('还没有追剧') : tr('没有匹配的追剧'),
+                    message: view.follows.isEmpty
+                        ? missingSourceHint(
+                                widget.store.missingSourceRecords().follows,
+                                tr('部追剧'),
+                              ) ??
+                              (widget.store.canBrowse
+                                  ? null
+                                  : tr('当前用户已关闭发现与搜索，可由管理员在剧集详情页「为其他用户追剧」添加。'))
+                        : null,
+                    icon: view.follows.isEmpty
+                        ? Icons.bookmark_border_rounded
+                        : Icons.search_off_rounded,
+                  ),
+                ),
+              ),
+            )
+          else ...[
+            ...sectionSlivers,
+            SliverPadding(
+              padding: EdgeInsets.only(
+                bottom: AppScope.of(context).television
+                    ? 27
+                    : 32 + MediaQuery.paddingOf(context).bottom,
               ),
             ),
           ],
-          SliverPadding(
-            padding: EdgeInsets.only(
-              bottom: AppScope.of(context).television
-                  ? 27
-                  : 32 + MediaQuery.paddingOf(context).bottom,
-            ),
-          ),
         ],
-      ],
+      ),
     );
-    return pullable
-        ? PullRefresh(
-            edgeOffset: pullEdgeOffset,
-            onRefresh: () => _refresh(view.source),
-            child: scroll,
-          )
-        : scroll;
+    return PullRefresh(
+      enabled: pullable,
+      edgeOffset: pullEdgeOffset,
+      onRefresh: () => _refresh(view.source),
+      child: scroll,
+    );
   }
 
   Widget _poster(

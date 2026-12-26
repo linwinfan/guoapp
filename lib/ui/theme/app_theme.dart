@@ -3,7 +3,10 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'app_tokens.dart';
 import 'motion.dart';
+
+export 'app_tokens.dart';
 
 // Adapted from LimbusCalc's lib/app_theme.dart (GPL-3.0).
 
@@ -175,6 +178,16 @@ abstract final class AppTheme {
         return null;
       });
 
+  static ColorScheme pureBlackSurfaces(ColorScheme scheme) => scheme.copyWith(
+    surface: Colors.black,
+    surfaceDim: Colors.black,
+    surfaceContainerLowest: Colors.black,
+    surfaceContainerLow: const Color(0xFF0B0B0B),
+    surfaceContainer: const Color(0xFF121212),
+    surfaceContainerHigh: const Color(0xFF1A1A1A),
+    surfaceContainerHighest: const Color(0xFF242424),
+  );
+
   static ThemeData build(
     Color seed,
     Brightness brightness, {
@@ -216,17 +229,7 @@ abstract final class AppTheme {
       error: dark ? const Color(0xFFF87171) : const Color(0xFFDC2626),
       onError: dark ? const Color(0xFF2B0E0E) : Colors.white,
     );
-    if (pureBlack && dark) {
-      scheme = scheme.copyWith(
-        surface: Colors.black,
-        surfaceDim: Colors.black,
-        surfaceContainerLowest: Colors.black,
-        surfaceContainerLow: const Color(0xFF0B0B0B),
-        surfaceContainer: const Color(0xFF121212),
-        surfaceContainerHigh: const Color(0xFF1A1A1A),
-        surfaceContainerHighest: const Color(0xFF242424),
-      );
-    }
+    if (pureBlack && dark) scheme = pureBlackSurfaces(scheme);
     final field = dark ? const Color(0xFF303135) : const Color(0xFFF1F3F6);
     final hover = dark ? const Color(0xFF37383C) : const Color(0xFFE9ECF0);
     final disabled = dark ? const Color(0xFF6E727A) : const Color(0xFFA7B1BE);
@@ -271,11 +274,11 @@ abstract final class AppTheme {
       canvasColor: scheme.surfaceContainer,
       dividerColor: border,
       hoverColor: dark ? const Color(0xFF2E2F32) : const Color(0xFFF5F7FA),
-      focusColor: scheme.primary.withValues(alpha: 0.12),
-      pageTransitionsTheme: pageTransitions(television: television),
+      focusColor: Colors.transparent,
+      pageTransitionsTheme: pageTransitions,
       cardTheme: CardThemeData(
         color: scheme.surfaceContainer,
-        elevation: 0,
+        elevation: AppElevation.flat,
         margin: EdgeInsets.zero,
         shape: smoothShape(AppRadius.card),
       ),
@@ -287,10 +290,24 @@ abstract final class AppTheme {
         ),
       ),
       dividerTheme: DividerThemeData(color: border, thickness: 1, space: 1),
+      scrollbarTheme: ScrollbarThemeData(
+        thickness: WidgetStatePropertyAll(6),
+        radius: const Radius.circular(3),
+        thumbColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.hovered)
+              ? muted.withValues(alpha: .55)
+              : muted.withValues(alpha: .30),
+        ),
+        trackColor: const WidgetStatePropertyAll(Colors.transparent),
+        trackBorderColor: const WidgetStatePropertyAll(Colors.transparent),
+        crossAxisMargin: 2,
+        mainAxisMargin: 2,
+        interactive: true,
+      ),
       appBarTheme: AppBarTheme(
         backgroundColor: scheme.surface,
         foregroundColor: ink,
-        elevation: 0,
+        elevation: AppElevation.flat,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
         centerTitle: false,
@@ -298,6 +315,7 @@ abstract final class AppTheme {
         systemOverlayStyle: systemBars(brightness),
       ),
       dialogTheme: DialogThemeData(
+        elevation: AppElevation.dialog,
         backgroundColor: scheme.surfaceContainer,
         surfaceTintColor: Colors.transparent,
         shape: smoothShape(AppRadius.card),
@@ -336,7 +354,7 @@ abstract final class AppTheme {
           backgroundColor: scheme.primary,
           foregroundColor: scheme.onPrimary,
           textStyle: textTheme.labelLarge,
-          elevation: 0,
+          elevation: AppElevation.flat,
         ).copyWith(overlayColor: overlay(scheme.onPrimary)),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -377,6 +395,8 @@ abstract final class AppTheme {
           overlayColor: overlay(ink),
         ),
       ),
+      chipTheme: ChipThemeData(shape: smoothShape(8)),
+      checkboxTheme: CheckboxThemeData(shape: smoothShape(2)),
       switchTheme: SwitchThemeData(
         trackOutlineColor: WidgetStateProperty.resolveWith(
           (s) => s.contains(WidgetState.selected)
@@ -403,7 +423,7 @@ abstract final class AppTheme {
         style: MenuStyle(
           backgroundColor: WidgetStatePropertyAll(scheme.navBar),
           surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-          elevation: const WidgetStatePropertyAll(3),
+          elevation: const WidgetStatePropertyAll(AppElevation.menu),
           shadowColor: WidgetStatePropertyAll(
             Colors.black.withValues(alpha: 0.35),
           ),
@@ -443,11 +463,8 @@ abstract final class AppTheme {
         ),
         actionTextColor: scheme.primary,
         closeIconColor: scheme.onSurfaceVariant,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(22),
-          side: BorderSide(color: border, width: .6),
-        ),
-        elevation: 1.5,
+        shape: smoothShape(22, side: BorderSide(color: border, width: .6)),
+        elevation: AppElevation.snackBar,
       ),
     );
     return television ? _television(theme) : theme;
@@ -456,6 +473,7 @@ abstract final class AppTheme {
   static ThemeData _television(ThemeData theme) {
     final colors = theme.colorScheme;
     final button = ButtonStyle(
+      shape: WidgetStatePropertyAll(smoothShape(AppRadius.control)),
       overlayColor: WidgetStateProperty.resolveWith<Color?>(
         (states) => states.contains(WidgetState.focused)
             ? colors.onSurface.withValues(alpha: 0.12)

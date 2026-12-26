@@ -10,8 +10,10 @@ import '../../models.dart';
 import '../../slider_captcha_solver.dart';
 import '../../source_account.dart';
 import '../app_scope.dart';
+import '../theme/motion.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
+import '../widgets/motion/motion_widgets.dart';
 
 String _resolveSourceName(String source, String? sourceName) {
   final given = sourceName?.trim() ?? '';
@@ -126,9 +128,13 @@ class _SourceAccountButtonState extends State<SourceAccountButton> {
   Widget build(BuildContext context) {
     final loggedIn = _account?.loggedIn ?? false;
     return FocusRing(
-      radius: 20,
       child: FilledButton.tonalIcon(
-        style: widget.style,
+        style: loggedIn && AppScope.formFactorOf(context) == FormFactor.pad
+            ? FilledButton.styleFrom(
+                backgroundColor: Colors.transparent,
+                foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
+              )
+            : widget.style,
         onPressed: widget.admin && _account != null && !_busy ? _toggle : null,
         icon: Icon(loggedIn ? Icons.logout_rounded : Icons.login_rounded),
         label: Text(loggedIn ? tr('退出登录') : tr('登录')),
@@ -149,6 +155,16 @@ class _SourceLoginDialog extends StatefulWidget {
 
   @override
   State<_SourceLoginDialog> createState() => _SourceLoginDialogState();
+}
+
+enum _LoginStage {
+  loading,
+  loadError,
+  form,
+  verifying,
+  loadingCaptcha,
+  captcha,
+  captchaError,
 }
 
 class _SourceLoginDialogState extends State<_SourceLoginDialog> {
@@ -369,16 +385,36 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
     }
   }
 
-  Widget _loadingBody() {
-    if (_loadError case final error?) {
-      return Text(
-        error,
-        style: TextStyle(color: Theme.of(context).colorScheme.error),
-      );
+  _LoginStage get _stage {
+    if (_config == null) {
+      return _loadError == null ? _LoginStage.loading : _LoginStage.loadError;
     }
-    return const SizedBox(
-      height: 120,
-      child: Center(child: CircularProgressIndicator()),
+    if (!_verifying) return _LoginStage.form;
+    if (_busy) return _LoginStage.verifying;
+    if (_reloading || (_captcha == null && _error == null)) {
+      return _LoginStage.loadingCaptcha;
+    }
+    return _captcha == null ? _LoginStage.captchaError : _LoginStage.captcha;
+  }
+
+  Widget _errorText(String error) =>
+      Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error));
+
+  Widget _body() {
+    final stage = _stage;
+    return StaggeredEntrance(
+      trigger: stage.index,
+      animateInitial: false,
+      offsetY: 0,
+      child: switch (stage) {
+        _LoginStage.loading => const SizedBox(
+          height: 120,
+          child: Center(child: CircularProgressIndicator()),
+        ),
+        _LoginStage.loadError => _errorText(_loadError!),
+        _LoginStage.form => _form(_config!),
+        _ => _verification(stage),
+      },
     );
   }
 
@@ -424,12 +460,15 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
             ),
           ),
         if (_error case final error?)
-          Text(error, style: TextStyle(color: colors.error)),
+          StaggeredEntrance(
+            key: ValueKey(error),
+            offsetY: 0,
+            child: _errorText(error),
+          ),
         if (registerUrl.isNotEmpty)
           Align(
             alignment: Alignment.centerLeft,
             child: FocusRing(
-              radius: 20,
               child: TextButton(
                 onPressed: _busy ? null : () => _register(registerUrl),
                 child: Text(tr('没有账号？在浏览器中注册')),
@@ -440,29 +479,23 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
     );
   }
 
-  Widget _verification() {
+  Widget _verification(_LoginStage stage) {
     final captcha = _captcha;
     final error = _error;
     final television = AppScope.of(context).television;
-    if (_busy) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 12,
-        children: [
-          Text(tr('正在完成安全验证')),
-          const SizedBox(
-            height: 180,
-            child: Center(child: CircularProgressIndicator()),
-          ),
-        ],
-      );
-    }
+    final verifying = stage == _LoginStage.verifying;
     return Column(
       mainAxisSize: MainAxisSize.min,
       spacing: 12,
       children: [
-        Text(television ? tr('按左右方向键移动拼图块，对齐后按确定键') : tr('拖动下方滑块，让拼图块与缺口重合')),
-        if (_reloading || (captcha == null && error == null))
+        Text(
+          verifying
+              ? tr('正在完成安全验证')
+              : television
+              ? tr('按左右方向键移动拼图块，对齐后按确定键')
+              : tr('拖动下方滑块，让拼图块与缺口重合'),
+        ),
+        if (verifying || stage == _LoginStage.loadingCaptcha)
           const SizedBox(
             height: 180,
             child: Center(child: CircularProgressIndicator()),
@@ -474,11 +507,7 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
             enabled: !_busy && !_reloading,
             onTrack: _submitSlider,
           ),
-        if (error != null)
-          Text(
-            error,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
+        if (!verifying && error != null) _errorText(error),
       ],
     );
   }
@@ -487,20 +516,20 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
   Widget build(BuildContext context) {
     final config = _config;
     return AlertDialog(
-      title: Text(_verifying ? tr('安全验证') : tr('登录{0}', [widget.sourceName])),
+      title: FadeSwitcher(
+        duration: Motion.short,
+        alignment: AlignmentDirectional.centerStart,
+        child: Text(
+          _verifying ? tr('安全验证') : tr('登录{0}', [widget.sourceName]),
+          key: ValueKey(_verifying),
+        ),
+      ),
       content: SizedBox(
         width: 352,
-        child: SingleChildScrollView(
-          child: config == null
-              ? _loadingBody()
-              : _verifying
-              ? _verification()
-              : _form(config),
-        ),
+        child: SingleChildScrollView(child: _body()),
       ),
       actions: [
         FocusRing(
-          radius: 20,
           child: TextButton(
             onPressed: _busy
                 ? null
@@ -519,12 +548,10 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
         ),
         if (config == null && _loadError != null)
           FocusRing(
-            radius: 20,
             child: FilledButton(onPressed: _loadConfig, child: Text(tr('重试'))),
           )
         else if (_verifying)
           FocusRing(
-            radius: 20,
             child: TextButton(
               onPressed: _busy || _reloading
                   ? null
@@ -534,7 +561,6 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
           )
         else if (config != null)
           FocusRing(
-            radius: 20,
             child: FilledButton(
               onPressed: _busy ? null : _next,
               child: Text(config.usesSliderCaptcha ? tr('下一步') : tr('登录')),
@@ -725,7 +751,7 @@ class _SliderCaptchaState extends State<_SliderCaptcha> {
             mainAxisSize: MainAxisSize.min,
             spacing: 12,
             children: [
-              ClipRRect(
+              ClipRSuperellipse(
                 borderRadius: BorderRadius.circular(8),
                 child: SizedBox.fromSize(
                   size: background,

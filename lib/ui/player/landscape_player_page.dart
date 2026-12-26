@@ -685,9 +685,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                         horizontal: 16,
                         vertical: 10,
                       ),
-                      decoration: BoxDecoration(
+                      decoration: ShapeDecoration(
                         color: Colors.black.withValues(alpha: .72),
-                        borderRadius: BorderRadius.circular(12),
+                        shape: smoothShape(AppRadius.control),
                       ),
                       child: Text(
                         _hint,
@@ -1290,7 +1290,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   Widget _saveWarning(String warning) => Material(
     color: const Color(0xE6322424),
-    borderRadius: BorderRadius.circular(10),
+    shape: smoothShape(10),
     child: Padding(
       padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
       child: Row(
@@ -1393,7 +1393,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     final session = _session;
     return Material(
       color: const Color(0xE0141414),
-      borderRadius: BorderRadius.circular(12),
+      shape: smoothShape(AppRadius.control),
       child: Padding(
         padding: const EdgeInsets.all(6),
         child: switch (panel) {
@@ -1434,7 +1434,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         children: [
           for (final value in values)
             InkWell(
-              borderRadius: BorderRadius.circular(8),
+              customBorder: smoothShape(8),
               onTap: () {
                 _closePanel();
                 onSelected(value);
@@ -1650,21 +1650,40 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         child: Row(
           children: [
             Expanded(
-              child: Text(
-                _selecting
-                    ? tr('已选 {0} 集', [_selected.length])
-                    : tr('{0}共 {1} 集', [status, episodes.length]),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
+              child: AnimatedSwitcher(
+                duration: Motion.of(context, Motion.short),
+                switchInCurve: Motion.enter,
+                switchOutCurve: Motion.exit,
+                layoutBuilder: (currentChild, previousChildren) => Stack(
+                  alignment: AlignmentDirectional.centerStart,
+                  children: [...previousChildren, ?currentChild],
+                ),
+                child: Text(
+                  _selecting
+                      ? tr('已选 {0} 集', [_selected.length])
+                      : tr('{0}共 {1} 集', [status, episodes.length]),
+                  key: ValueKey(_selecting),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
               ),
             ),
-            if (_canDownload && !_selecting)
-              IconButton(
-                onPressed: () => _select(true),
-                icon: const Icon(Icons.download_rounded),
-                tooltip: tr('下载选集'),
-              ),
+            AnimatedSize(
+              duration: Motion.of(context, Motion.short),
+              curve: Motion.standard,
+              alignment: Alignment.centerRight,
+              child: _canDownload && !_selecting
+                  ? IconButton(
+                      onPressed: () => _select(true),
+                      icon: const Icon(Icons.download_rounded),
+                      tooltip: tr('下载选集'),
+                    )
+                  : const SizedBox.shrink(),
+            ),
           ],
         ),
       ),
@@ -1685,35 +1704,41 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             },
           ),
         ),
-        if (_selecting)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Row(
-              spacing: 8,
-              children: [
-                TextButton(
-                  onPressed: () => _select(false),
-                  child: Text(tr('取消')),
-                ),
-                TextButton(
-                  onPressed: () => setState(() {
-                    all
-                        ? _selected.clear()
-                        : _selected.addAll(
-                            List.generate(episodes.length, (i) => i),
-                          );
-                  }),
-                  child: Text(all ? tr('取消全选') : tr('全选')),
-                ),
-                const Spacer(),
-                FilledButton.icon(
-                  onPressed: _selected.isEmpty ? null : _download,
-                  icon: const Icon(Icons.download_rounded, size: 18),
-                  label: Text(tr('下载')),
-                ),
-              ],
-            ),
-          ),
+        AnimatedSize(
+          duration: Motion.of(context, Motion.short),
+          curve: Motion.standard,
+          alignment: Alignment.topCenter,
+          child: _selecting
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Row(
+                    spacing: 8,
+                    children: [
+                      TextButton(
+                        onPressed: () => _select(false),
+                        child: Text(tr('取消')),
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() {
+                          all
+                              ? _selected.clear()
+                              : _selected.addAll(
+                                  List.generate(episodes.length, (i) => i),
+                                );
+                        }),
+                        child: Text(all ? tr('取消全选') : tr('全选')),
+                      ),
+                      const Spacer(),
+                      FilledButton.icon(
+                        onPressed: _selected.isEmpty ? null : _download,
+                        icon: const Icon(Icons.download_rounded, size: 18),
+                        label: Text(tr('下载')),
+                      ),
+                    ],
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
       ],
     );
   }

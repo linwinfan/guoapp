@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/cupertino.dart' show CupertinoSwitch;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
@@ -18,10 +20,16 @@ import '../settings/settings_rows.dart';
 import 'lan_transfer_dialog.dart';
 import 'module_install.dart';
 import '../settings/source_account_view.dart';
+import '../theme/app_theme.dart';
+import '../theme/motion.dart';
 import '../widgets/bar_button.dart';
+import '../widgets/desktop_page_header.dart';
+import '../widgets/destructive_confirmation.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
+import '../widgets/motion/list_motion.dart';
+import '../widgets/motion/motion_widgets.dart';
 import '../widgets/notice_bar.dart';
 
 class ModulesPage extends StatefulWidget {
@@ -67,10 +75,14 @@ List<String> get _tabLabels => [tr('已安装'), tr('在线仓库'), tr('内置'
 
 class _ModulesPageState extends State<ModulesPage>
     with SingleTickerProviderStateMixin {
-  late final _tabs = TabController(length: _tabLabels.length, vsync: this)
-    ..addListener(_tabChanged);
+  late final _tabs = TabController(
+    length: _tabLabels.length,
+    vsync: this,
+    animationDuration: Duration.zero,
+  )..addListener(_tabChanged);
   List<SourceModule>? _modules;
   List<String>? _moving;
+  EdgeDraggingAutoScroller? _dragScroll;
   String? _error;
   ModuleStore? _index;
   String? _indexError;
@@ -104,6 +116,7 @@ class _ModulesPageState extends State<ModulesPage>
 
   @override
   void dispose() {
+    _dragScroll?.stopAutoScroll();
     _tabs.dispose();
     _groupsScope.dispose();
     _detailScope.dispose();
@@ -282,14 +295,24 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<bool> _confirmUninstall(SourceModule module) async {
+    final title = tr('卸载 {0}？', [module.name]);
+    final message = tr('该站源的追剧、观看记录和已下载视频会保留，但在重新安装前不再显示，正在下载的集会暂停。');
+    if (AppScope.formFactorOf(context) == FormFactor.window) {
+      return await showDestructiveConfirmation(
+            context,
+            title: title,
+            message: message,
+            action: tr('卸载'),
+          ) ==
+          true;
+    }
     final accepted = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(tr('卸载 {0}？', [module.name])),
-        content: Text(tr('该站源的追剧、观看记录和已下载视频会保留，但在重新安装前不再显示，正在下载的集会暂停。')),
+        title: Text(title),
+        content: Text(message),
         actions: [
           FocusRing(
-            radius: 20,
             child: TextButton(
               autofocus: true,
               onPressed: () => Navigator.pop(context, false),
@@ -297,7 +320,6 @@ class _ModulesPageState extends State<ModulesPage>
             ),
           ),
           FocusRing(
-            radius: 20,
             child: FilledButton(
               onPressed: () => Navigator.pop(context, true),
               child: Text(tr('卸载')),
@@ -372,13 +394,38 @@ class _ModulesPageState extends State<ModulesPage>
         ),
       );
 
-  Widget _list(List<Widget> children) => ListView.separated(
-    padding: AppScope.of(context).television
-        ? const EdgeInsets.fromLTRB(24, 8, televisionInset, 27)
-        : const EdgeInsets.fromLTRB(16, 8, 16, 24),
-    itemCount: children.length,
-    itemBuilder: (_, index) => children[index],
-    separatorBuilder: (_, _) => const SizedBox(height: 12),
+  EdgeInsets _listPadding({bool reorderable = false}) {
+    if (AppScope.of(context).television) {
+      return const EdgeInsets.fromLTRB(24, 8, televisionInset, 27);
+    }
+    final desktop = AppScope.formFactorOf(context) == FormFactor.window;
+    final inset = desktop ? DesktopPageHeader.inset : 16.0;
+    return EdgeInsets.fromLTRB(
+      inset,
+      desktop ? 16 : 8,
+      inset,
+      reorderable ? 12 : 24,
+    );
+  }
+
+  Widget _list(List<Widget> children) => ListMotion(
+    ids: children.indexed.map(
+      (pair) => switch (pair.$2.key) {
+        ValueKey<Object>(:final value) => value,
+        _ => pair.$1,
+      },
+    ),
+    builder: (changes) => ListView.separated(
+      padding: _listPadding(),
+      itemCount: children.length,
+      findItemIndexCallback: changes.indexOf,
+      itemBuilder: (_, index) {
+        final child = children[index];
+        final wave = StaggerWave(key: child.key, wave: index, child: child);
+        return child.key == null ? wave : changes.item(wave);
+      },
+      separatorBuilder: (_, _) => const SizedBox(height: 12),
+    ),
   );
 
   Future<void> _reorder(List<SourceModule> modules, int from, int to) async {
@@ -394,7 +441,7 @@ class _ModulesPageState extends State<ModulesPage>
     List<Widget> header,
     Widget Function(SourceModule) card,
   ) => ReorderableListView(
-    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+    padding: _listPadding(reorderable: true),
     buildDefaultDragHandles: false,
     header: header.isEmpty
         ? null
@@ -412,12 +459,120 @@ class _ModulesPageState extends State<ModulesPage>
         ReorderableDelayedDragStartListener(
           key: ValueKey(module.id),
           index: index,
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: card(module),
+          child: StaggerWave(
+            wave: index,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: card(module),
+            ),
           ),
         ),
     ],
+  );
+
+  Widget _installedTile(List<SourceModule> modules, int index, Widget child) {
+    if (modules.length < 2 || !_store.profile.admin || _store.locked) {
+      return child;
+    }
+    final module = modules[index];
+    final radius = AppScope.formFactorOf(context) == FormFactor.pad
+        ? AppRadius.card
+        : AppRadius.item;
+    return DragTarget<SourceModule>(
+      key: ValueKey(module.id),
+      onWillAcceptWithDetails: (details) => details.data.id != module.id,
+      onAcceptWithDetails: (details) {
+        final from = modules.indexWhere((item) => item.id == details.data.id);
+        if (from >= 0 && _canInstall) _reorder(modules, from, index);
+      },
+      builder: (context, candidates, _) => DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: ShapeDecoration(
+          shape: smoothShape(
+            radius,
+            side: candidates.isEmpty
+                ? BorderSide.none
+                : BorderSide(
+                    color: Theme.of(context).colorScheme.primary,
+                    width: 2,
+                  ),
+          ),
+        ),
+        child: LongPressDraggable<SourceModule>(
+          data: module,
+          maxSimultaneousDrags: _canInstall && _moving == null ? 1 : 0,
+          dragAnchorStrategy: pointerDragAnchorStrategy,
+          feedback: Material(
+            elevation: 4,
+            shape: smoothShape(AppRadius.item),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Text(module.name),
+            ),
+          ),
+          onDragStarted: () => _dragScroll = EdgeDraggingAutoScroller(
+            Scrollable.of(context),
+            velocityScalar: 12,
+          ),
+          onDragUpdate: (details) => _dragScroll?.startAutoScrollIfNecessary(
+            Rect.fromCenter(
+              center: details.globalPosition,
+              width: 1,
+              height: 64,
+            ),
+          ),
+          onDragEnd: (_) {
+            _dragScroll?.stopAutoScroll();
+            _dragScroll = null;
+          },
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  Widget _moduleGrid(
+    List<Widget> header,
+    int count,
+    Widget Function(int) tile,
+  ) => SingleChildScrollView(
+    padding: _listPadding(),
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        const gap = 12.0;
+        final columns = math.max(
+          1,
+          (constraints.maxWidth + gap) ~/ (340 + gap),
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: gap,
+          children: [
+            for (final (i, item) in header.indexed)
+              StaggerWave(wave: i, child: item),
+            for (var first = 0; first < count; first += columns)
+              IntrinsicHeight(
+                child: Row(
+                  spacing: gap,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var offset = 0; offset < columns; offset++)
+                      Expanded(
+                        child: first + offset < count
+                            ? StaggerWave(
+                                wave:
+                                    header.length + (first ~/ columns) + offset,
+                                child: tile(first + offset),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    ),
   );
 
   Widget _installedTab() {
@@ -452,12 +607,31 @@ class _ModulesPageState extends State<ModulesPage>
       onUninstall: enabled ? () => _uninstall(module) : null,
     );
     final header = [if (_error case final error?) _Note(error)];
-    if (modules != null &&
-        modules.length > 1 &&
-        _store.profile.admin &&
-        !_store.locked &&
-        !AppScope.of(context).television) {
-      return _reorderable(modules, header, card);
+    if (modules != null && modules.isNotEmpty) {
+      final formFactor = AppScope.formFactorOf(context);
+      final grid =
+          formFactor == FormFactor.window || formFactor == FormFactor.pad;
+      final sortable =
+          modules.length > 1 &&
+          _store.profile.admin &&
+          !_store.locked &&
+          !AppScope.of(context).television;
+      if (grid || sortable) {
+        return ListMotion(
+          ids: modules.map((module) => module.id),
+          builder: (changes) {
+            Widget tile(SourceModule module) => changes.item(card(module));
+            return grid
+                ? _moduleGrid(
+                    header,
+                    modules.length,
+                    (index) =>
+                        _installedTile(modules, index, tile(modules[index])),
+                  )
+                : _reorderable(modules, header, tile);
+          },
+        );
+      }
     }
     return _list([
       ...header,
@@ -488,7 +662,7 @@ class _ModulesPageState extends State<ModulesPage>
             missing.containsKey(b.id) ? 0 : 1,
           ),
         );
-    return _list([
+    final header = <Widget>[
       if (warning.isNotEmpty) _Note(warning),
       if (!bundled && entries.isNotEmpty)
         SettingsCard(
@@ -509,15 +683,30 @@ class _ModulesPageState extends State<ModulesPage>
       else if (listed.isEmpty && warning.isEmpty)
         _Note(bundled ? tr('这个安装包没有内置模块。') : tr('仓库里还没有模块。'))
       else if (entries.isEmpty && listed.isNotEmpty)
-        _Note(bundled ? tr('内置模块都已安装。') : tr('仓库里的模块都已安装。'))
-      else
-        for (final entry in entries)
-          _IndexCard(
-            entry: entry,
-            records: missing[entry.id],
-            onInstall: enabled ? () => _installIndexed(entry) : null,
-          ),
-    ]);
+        _Note(bundled ? tr('内置模块都已安装。') : tr('仓库里的模块都已安装。')),
+    ];
+    if ((_indexError ?? _error) != null ||
+        _modules == null ||
+        entries.isEmpty) {
+      return _list(header);
+    }
+    Widget card(ModuleIndexEntry entry) => _IndexCard(
+      key: ValueKey((entry.id, entry.version)),
+      entry: entry,
+      records: missing[entry.id],
+      onInstall: enabled ? () => _installIndexed(entry) : null,
+    );
+    if (AppScope.formFactorOf(context) == FormFactor.pad) {
+      return ListMotion(
+        ids: entries.map((entry) => (entry.id, entry.version)),
+        builder: (changes) => _moduleGrid(
+          header,
+          entries.length,
+          (index) => changes.item(card(entries[index])),
+        ),
+      );
+    }
+    return _list([...header, ...entries.map(card)]);
   }
 
   Widget _manualTab() {
@@ -554,13 +743,30 @@ class _ModulesPageState extends State<ModulesPage>
     ]);
   }
 
-  Widget? _refreshButton() => _tabs.index == 1
-      ? BarButton(
-          icon: Icons.refresh_rounded,
-          tooltip: tr('刷新'),
-          onPressed: _index == null && _indexError == null ? null : _loadIndex,
-        )
-      : null;
+  Widget? _refreshButton() {
+    if (_tabs.index != 1) return null;
+    final refresh = _index == null && _indexError == null ? null : _loadIndex;
+    if (AppScope.formFactorOf(context) == FormFactor.window) {
+      return Tooltip(
+        message: tr('刷新'),
+        child: DesktopToolbarButton(
+          onPressed: refresh,
+          horizontalPadding: 0,
+          child: SpinningIcon(
+            spinning: refresh == null,
+            icon: Icons.refresh_rounded,
+            size: 20,
+          ),
+        ),
+      );
+    }
+    return BarButton(
+      icon: Icons.refresh_rounded,
+      spinning: refresh == null,
+      tooltip: tr('刷新'),
+      onPressed: refresh,
+    );
+  }
 
   Widget _tabBar() => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -577,18 +783,28 @@ class _ModulesPageState extends State<ModulesPage>
     ),
   );
 
+  Widget _progress() => CollapsibleBar(
+    visible: _busy,
+    duration: Motion.short,
+    child: const LinearProgressIndicator(),
+  );
+
   Widget _body() => Column(
     children: [
-      if (_busy) const LinearProgressIndicator(),
+      _progress(),
       Expanded(
-        child: TabBarView(
-          controller: _tabs,
-          children: [
-            _installedTab(),
-            _catalogTab(bundled: false),
-            _catalogTab(bundled: true),
-            _manualTab(),
-          ],
+        child: StaggerScope(
+          trigger: (_modules != null, _index != null),
+          offsetY: 16,
+          child: TabBarView(
+            controller: _tabs,
+            children: [
+              _installedTab(),
+              _catalogTab(bundled: false),
+              _catalogTab(bundled: true),
+              _manualTab(),
+            ],
+          ),
         ),
       ),
     ],
@@ -711,9 +927,17 @@ class _ModulesPageState extends State<ModulesPage>
           ),
         ),
       ),
-      if (_busy) const LinearProgressIndicator(),
+      _progress(),
       Expanded(
-        child: KeyedSubtree(key: ValueKey(_tabs.index), child: _content()),
+        child: StaggerScope(
+          trigger: (
+            _tabs.index,
+            _modules != null,
+            (_tabs.index == 1 || _tabs.index == 2) && _index != null,
+          ),
+          offsetY: 16,
+          child: KeyedSubtree(key: ValueKey(_tabs.index), child: _content()),
+        ),
       ),
     ],
   );
@@ -753,22 +977,67 @@ class _ModulesPageState extends State<ModulesPage>
     ),
   );
 
+  Widget _desktop() {
+    final root = ModalRoute.settingsOf(context)?.name == 'modules';
+    return Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DesktopPageHeader(
+              title: tr('模块'),
+              leading: root ? null : const BackButton(),
+              actions: [?_refreshButton()],
+            ),
+            DesktopSegmentedControl(
+              keyPrefix: 'modules-tab',
+              selected: _tabs.index.toString(),
+              options: {
+                for (final (index, label) in _tabLabels.indexed)
+                  '$index': label,
+              },
+              onSelected: (id) => _select(int.parse(id)),
+            ),
+            _progress(),
+            Expanded(
+              child: StaggerScope(
+                trigger: (
+                  _tabs.index,
+                  _modules != null,
+                  (_tabs.index == 1 || _tabs.index == 2) && _index != null,
+                ),
+                offsetY: 16,
+                child: KeyedSubtree(
+                  key: ValueKey(_tabs.index),
+                  child: _content(),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _store,
-    builder: (context, _) => AppScope.of(context).television
-        ? _television()
-        : Scaffold(
-            appBar: AppBar(
-              title: Text(tr('模块')),
-              actions: [?_refreshButton(), const SizedBox(width: 8)],
-              bottom: PreferredSize(
-                preferredSize: const Size.fromHeight(48),
-                child: _tabBar(),
-              ),
-            ),
-            body: _body(),
+    builder: (context, _) => switch (AppScope.formFactorOf(context)) {
+      FormFactor.window => _desktop(),
+      FormFactor.television => _television(),
+      FormFactor.phone || FormFactor.pad => Scaffold(
+        appBar: AppBar(
+          title: Text(tr('模块')),
+          actions: [?_refreshButton(), const SizedBox(width: 8)],
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(48),
+            child: _tabBar(),
           ),
+        ),
+        body: _body(),
+      ),
+    },
   );
 }
 
@@ -783,7 +1052,9 @@ class _ModuleCard extends StatelessWidget {
     this.leading = const [],
     this.actions = const [],
     this.onTap,
+    this.installed = false,
   });
+  final bool installed;
   final String name;
   final bool adult;
   final String version;
@@ -801,8 +1072,77 @@ class _ModuleCard extends StatelessWidget {
     }
   }
 
+  Widget _desktopCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        DefaultTextStyle.merge(
+          style: theme.textTheme.titleMedium,
+          child: _ModuleTitle(name, adult: adult),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          [
+            tr('版本：{0}', [version.isEmpty ? tr('未标注') : version]),
+            tr('标识：{0}', [id]),
+          ].join('  ·  '),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        if (body.isNotEmpty) ...[const SizedBox(height: 6), ...body],
+      ],
+    );
+    final controls = Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 6,
+      children: [...leading, ...actions, ?trailing],
+    );
+    return Material(
+      color: colors.surfaceContainer,
+      shape: smoothShape(AppRadius.item),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        splashFactory: NoSplash.splashFactory,
+        overlayColor: AppTheme.overlay(colors.onSurface),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          child: LayoutBuilder(
+            builder: (context, constraints) => constraints.maxWidth >= 640
+                ? Row(
+                    spacing: 16,
+                    children: [
+                      Expanded(child: details),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth * .5,
+                        ),
+                        child: controls,
+                      ),
+                    ],
+                  )
+                : Column(
+                    spacing: 10,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [details, controls],
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final formFactor = AppScope.formFactorOf(context);
+    final desktop = formFactor == FormFactor.window;
+    if (desktop && !installed) return _desktopCard(context);
+    final grid = desktop || formFactor == FormFactor.pad;
     final theme = Theme.of(context);
     final television = AppScope.of(context).television;
     final meta = theme.textTheme.bodySmall?.copyWith(
@@ -849,41 +1189,62 @@ class _ModuleCard extends StatelessWidget {
               ],
             ),
           );
+    final content = InkWell(
+      onTap: television ? null : onTap,
+      splashFactory: desktop ? NoSplash.splashFactory : null,
+      child: Column(
+        children: [
+          header,
+          if (grid && footer) const Spacer(),
+          if (footer) ...[
+            Divider(
+              height: 1,
+              indent: 18,
+              endIndent: 18,
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+              child: grid
+                  ? SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        alignment: leading.isEmpty
+                            ? WrapAlignment.end
+                            : WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          ...leading,
+                          Wrap(spacing: 8, children: actions),
+                        ],
+                      ),
+                    )
+                  : Row(
+                      spacing: 8,
+                      children: [...leading, const Spacer(), ...actions],
+                    ),
+            ),
+          ],
+        ],
+      ),
+    );
+    if (grid) {
+      return Material(
+        color: theme.colorScheme.surfaceContainer,
+        shape: smoothShape(desktop ? AppRadius.item : AppRadius.card),
+        clipBehavior: Clip.antiAlias,
+        child: content,
+      );
+    }
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onFocusChange: (focused) {
         if (focused && television) _reveal(context);
       },
-      child: GroupCard(
-        children: [
-          InkWell(
-            onTap: television ? null : onTap,
-            child: Column(
-              children: [
-                header,
-                if (footer) ...[
-                  Divider(
-                    height: 1,
-                    indent: 18,
-                    endIndent: 18,
-                    color: theme.colorScheme.outlineVariant.withValues(
-                      alpha: 0.6,
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-                    child: Row(
-                      spacing: 8,
-                      children: [...leading, const Spacer(), ...actions],
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
+      child: GroupCard(children: [content]),
     );
   }
 
@@ -936,7 +1297,16 @@ class _InstalledCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final television = AppScope.of(context).television;
+    final formFactor = AppScope.formFactorOf(context);
+    final desktop = formFactor == FormFactor.window;
+    final uninstallStyle = formFactor == FormFactor.pad
+        ? FilledButton.styleFrom(
+            backgroundColor: Colors.transparent,
+            foregroundColor: colors.error,
+          )
+        : null;
     final card = _ModuleCard(
+      installed: true,
       name: module.name,
       adult: module.adult,
       version: module.version,
@@ -955,6 +1325,15 @@ class _InstalledCard extends StatelessWidget {
       ],
       trailing: television
           ? null
+          : desktop
+          ? Semantics(
+              label: module.name,
+              child: CupertinoSwitch(
+                value: enabled,
+                activeTrackColor: colors.primary,
+                onChanged: onToggle,
+              ),
+            )
           : FocusRing(
               radius: 20,
               child: Switch(value: enabled, onChanged: onToggle),
@@ -968,15 +1347,39 @@ class _InstalledCard extends StatelessWidget {
             sourceName: module.name,
             admin: admin,
             revision: revision,
-            style: _cardButton(colors),
+            style: desktop
+                ? FilledButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    shape: smoothShape(9),
+                    visualDensity: VisualDensity.standard,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    backgroundColor: Colors.transparent,
+                    foregroundColor: colors.onSurface,
+                    splashFactory: NoSplash.splashFactory,
+                  )
+                : _cardButton(colors),
           ),
       ],
       actions: television
           ? const []
+          : desktop
+          ? [
+              if (update != null)
+                DesktopToolbarButton(
+                  color: colors.primary,
+                  onPressed: onUpdate,
+                  child: Text(tr('更新')),
+                ),
+              DesktopToolbarButton(
+                color: colors.error,
+                onPressed: onUninstall,
+                child: Text(tr('卸载')),
+              ),
+            ]
           : [
               if (update != null) ...[
                 FocusRing(
-                  radius: 20,
                   child: FilledButton.tonalIcon(
                     style: _cardButton(colors, primary: true),
                     onPressed: onUpdate,
@@ -985,9 +1388,9 @@ class _InstalledCard extends StatelessWidget {
                   ),
                 ),
                 FocusRing(
-                  radius: 20,
                   child: IconButton.filledTonal(
                     visualDensity: VisualDensity.compact,
+                    style: uninstallStyle,
                     tooltip: tr('卸载'),
                     onPressed: onUninstall,
                     icon: const Icon(Icons.delete_outline_rounded),
@@ -995,9 +1398,8 @@ class _InstalledCard extends StatelessWidget {
                 ),
               ] else
                 FocusRing(
-                  radius: 20,
                   child: FilledButton.tonalIcon(
-                    style: _cardButton(colors),
+                    style: uninstallStyle ?? _cardButton(colors),
                     onPressed: onUninstall,
                     icon: const Icon(Icons.delete_outline_rounded),
                     label: Text(tr('卸载')),
@@ -1011,6 +1413,7 @@ class _InstalledCard extends StatelessWidget {
 
 class _IndexCard extends StatelessWidget {
   const _IndexCard({
+    super.key,
     required this.entry,
     required this.records,
     required this.onInstall,
@@ -1035,15 +1438,20 @@ class _IndexCard extends StatelessWidget {
             style: TextStyle(color: colors.primary),
           ),
       ],
-      trailing: FocusRing(
-        radius: 20,
-        child: FilledButton.tonalIcon(
-          style: _cardButton(colors, primary: true),
-          onPressed: onInstall,
-          icon: const Icon(Icons.download_rounded),
-          label: Text(tr('安装')),
-        ),
-      ),
+      trailing: AppScope.formFactorOf(context) == FormFactor.window
+          ? DesktopToolbarButton(
+              color: colors.primary,
+              onPressed: onInstall,
+              child: Text(tr('安装')),
+            )
+          : FocusRing(
+              child: FilledButton.tonalIcon(
+                style: _cardButton(colors, primary: true),
+                onPressed: onInstall,
+                icon: const Icon(Icons.download_rounded),
+                label: Text(tr('安装')),
+              ),
+            ),
     );
   }
 }
@@ -1064,9 +1472,9 @@ class _ModuleTitle extends StatelessWidget {
         Flexible(child: Text(text)),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          decoration: BoxDecoration(
+          decoration: ShapeDecoration(
             color: colors.errorContainer,
-            borderRadius: BorderRadius.circular(6),
+            shape: smoothShape(AppRadius.tag),
           ),
           child: Text(
             tr('限制级'),
@@ -1273,7 +1681,7 @@ class _FoldedText extends StatelessWidget {
         scale: 1,
         child: InkWell(
           focusColor: Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
+          customBorder: smoothShape(8),
           onTap: () => showDialog<void>(
             context: context,
             builder: (_) => _FullTextDialog(text),
@@ -1354,7 +1762,6 @@ class _ModuleDialog extends StatelessWidget {
     actions: [
       if (install) ...[
         FocusRing(
-          radius: 20,
           child: TextButton(
             autofocus: true,
             onPressed: () => Navigator.pop(context, false),
@@ -1362,7 +1769,6 @@ class _ModuleDialog extends StatelessWidget {
           ),
         ),
         FocusRing(
-          radius: 20,
           child: FilledButton(
             onPressed: () => Navigator.pop(context, true),
             child: Text(module.installed ? tr('更新') : tr('安装')),
@@ -1370,7 +1776,6 @@ class _ModuleDialog extends StatelessWidget {
         ),
       ] else
         FocusRing(
-          radius: 20,
           child: TextButton(
             autofocus: true,
             onPressed: () => Navigator.pop(context),
@@ -1427,7 +1832,6 @@ class _ModuleMenu extends StatelessWidget {
           ),
         if (update != null)
           FocusRing(
-            radius: 20,
             child: FilledButton.tonalIcon(
               onPressed: onUpdate,
               icon: const Icon(Icons.cloud_upload_outlined),
@@ -1435,7 +1839,6 @@ class _ModuleMenu extends StatelessWidget {
             ),
           ),
         FocusRing(
-          radius: 20,
           child: FilledButton.tonalIcon(
             autofocus: toggle == null,
             onPressed: onUninstall,
@@ -1444,7 +1847,6 @@ class _ModuleMenu extends StatelessWidget {
           ),
         ),
         FocusRing(
-          radius: 20,
           child: FilledButton.tonalIcon(
             autofocus: true,
             onPressed: toggle == null ? null : () => toggle(!enabled),
@@ -1491,14 +1893,12 @@ class _AddressDialogState extends State<_AddressDialog> {
     ),
     actions: [
       FocusRing(
-        radius: 20,
         child: TextButton(
           onPressed: () => Navigator.pop(context),
           child: Text(tr('取消')),
         ),
       ),
       FocusRing(
-        radius: 20,
         child: FilledButton(onPressed: _submit, child: Text(tr('下一步'))),
       ),
     ],

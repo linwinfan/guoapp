@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -10,26 +11,35 @@ import 'cover_image.dart';
 import 'focus_ring.dart';
 import 'label_fit.dart';
 import 'motion/motion_widgets.dart';
+import 'motion/poster_flight.dart';
 import 'translated_text.dart';
 
 const _coverRadius = AppRadius.item;
 
 class _PosterButton extends StatefulWidget {
   const _PosterButton({
+    required this.dramaId,
     required this.cover,
     required this.caption,
     required this.label,
     required this.onTap,
+    this.exploreBlur = false,
+    this.flightOverlay,
     this.onMore,
+    this.allowMouseMore = true,
     this.focusNode,
     this.autofocus = false,
     this.checked,
   });
+  final String dramaId;
   final Widget cover;
   final List<Widget> caption;
   final String label;
   final VoidCallback onTap;
+  final bool exploreBlur;
+  final WidgetBuilder? flightOverlay;
   final VoidCallback? onMore;
+  final bool allowMouseMore;
   final FocusNode? focusNode;
   final bool autofocus;
   final bool? checked;
@@ -39,22 +49,50 @@ class _PosterButton extends StatefulWidget {
 }
 
 class _PosterButtonState extends State<_PosterButton> {
+  final _flight = PosterFlightAnchor();
   bool _focused = false;
   bool _hovered = false;
+  bool _pressed = false;
+  bool _mouseDown = false;
+
+  @override
+  void dispose() {
+    _flight.dispose();
+    super.dispose();
+  }
+
+  void _handleTap() {
+    if (widget.dramaId.isNotEmpty) {
+      _flight.prime(
+        widget.dramaId,
+        radius: _coverRadius,
+        exploreBlur: widget.exploreBlur,
+        sourceOverlay: widget.flightOverlay,
+      );
+    }
+    widget.onTap();
+  }
 
   @override
   Widget build(BuildContext context) {
     final television = AppScope.of(context).television;
     final visible = focusVisible(_focused);
-    final layer = _hovered ? 0.06 : 0.0;
-    Widget poster = widget.cover;
-    if (layer > 0) {
-      poster = Stack(
+    final layer = _pressed
+        ? 0.12
+        : _hovered
+        ? 0.06
+        : 0.0;
+    final feedbackDuration = Motion.of(context, Motion.short);
+    Widget poster = PosterFlightSlot(
+      anchor: _flight,
+      child: Stack(
         fit: StackFit.expand,
         children: [
-          poster,
+          widget.cover,
           IgnorePointer(
-            child: DecoratedBox(
+            child: AnimatedContainer(
+              duration: feedbackDuration,
+              curve: Motion.standard,
               decoration: ShapeDecoration(
                 shape: smoothShape(_coverRadius),
                 color: Theme.of(
@@ -64,9 +102,9 @@ class _PosterButtonState extends State<_PosterButton> {
             ),
           ),
         ],
-      );
-    }
-    if (television || visible) {
+      ),
+    );
+    if (television) {
       poster = FocusOutline(
         visible: visible,
         radius: _coverRadius,
@@ -76,14 +114,23 @@ class _PosterButtonState extends State<_PosterButton> {
     final button = InkWell(
       focusNode: widget.focusNode,
       autofocus: widget.autofocus,
-      onTap: widget.onTap,
-      onLongPress: widget.onMore,
-      onSecondaryTap: widget.onMore,
+      onTap: _handleTap,
+      onTapDown: (details) =>
+          _mouseDown = details.kind == PointerDeviceKind.mouse,
+      onLongPress: widget.onMore == null
+          ? null
+          : () {
+              if (!_mouseDown || widget.allowMouseMore) widget.onMore?.call();
+            },
+      onSecondaryTap: widget.allowMouseMore ? widget.onMore : null,
       onFocusChange: (focused) {
         if (_focused != focused) setState(() => _focused = focused);
       },
       onHover: (hovered) {
         if (_hovered != hovered) setState(() => _hovered = hovered);
+      },
+      onHighlightChanged: (pressed) {
+        if (_pressed != pressed) setState(() => _pressed = pressed);
       },
       overlayColor: const WidgetStatePropertyAll(Colors.transparent),
       splashFactory: NoSplash.splashFactory,
@@ -95,9 +142,14 @@ class _PosterButtonState extends State<_PosterButton> {
         ],
       ),
     );
+    final scale = _pressed
+        ? 0.982
+        : _hovered && AppScope.formFactorOf(context) != FormFactor.pad
+        ? 1.018
+        : 1.0;
     Widget content = AnimatedScale(
-      scale: _hovered ? 1.018 : 1,
-      duration: Motion.of(context, Motion.short),
+      scale: scale,
+      duration: feedbackDuration,
       curve: Curves.easeOutCubic,
       child: button,
     );
@@ -108,7 +160,7 @@ class _PosterButtonState extends State<_PosterButton> {
         child: content,
       );
     }
-    if (widget.onMore != null && (television || desktopPlatform)) {
+    if (widget.onMore != null && television) {
       content = CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.contextMenu): widget.onMore!,
@@ -199,6 +251,14 @@ class DramaTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _PosterButton(
+    dramaId: drama.id,
+    exploreBlur: exploreBlur,
+    flightOverlay: (context) => DramaCover.buildOverlay(
+      context,
+      drama: AppScope.of(context).repository.catalogUpdates.current(drama),
+      rank: rank,
+      showScore: showScore,
+    ),
     cover: DramaCover(
       drama: drama,
       radius: _coverRadius,
@@ -216,6 +276,7 @@ class DramaTile extends StatelessWidget {
     ].join(tr('，')),
     onTap: onTap,
     onMore: onMore,
+    allowMouseMore: !desktopPlatform,
     focusNode: focusNode,
     autofocus: autofocus,
     caption: [
@@ -313,134 +374,151 @@ class ProgressPoster extends StatelessWidget {
       height: 1.3,
       color: colors.onSurfaceVariant,
     );
+    List<Widget> progressOverlays(BuildContext context) => [
+      if (tag case final tag?)
+        Positioned(
+          left: 8,
+          top: 8,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: ShapeDecoration(
+              color: Colors.black.withValues(alpha: 0.55),
+              shape: smoothShape(AppRadius.tag),
+            ),
+            child: Text(
+              tag,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                height: 1.3,
+              ),
+            ),
+          ),
+        ),
+      if (badge case final badge? when selected == null)
+        Positioned(
+          right: 8,
+          top: 8,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: ShapeDecoration(
+              color: colors.primary,
+              shape: smoothShape(AppRadius.tag),
+            ),
+            child: Text(
+              badge,
+              style: TextStyle(
+                color: colors.onPrimary,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                height: 1.3,
+              ),
+            ),
+          ),
+        ),
+      if (television)
+        const IgnorePointer(
+          child: DecoratedBox(
+            decoration: ShapeDecoration(
+              shape: RoundedSuperellipseBorder(
+                borderRadius: BorderRadius.all(Radius.circular(_coverRadius)),
+              ),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: [.55, 1],
+                colors: [Colors.transparent, Color(0xB3000000)],
+              ),
+            ),
+          ),
+        ),
+      if (cornerBadge case (final line1, final line2))
+        Positioned(
+          left: television ? 8 : 6,
+          right: television ? 8 : 6,
+          bottom: progress != null ? (television ? 16 : 8) : 6,
+          child: Align(
+            alignment: Alignment.bottomRight,
+            child: IgnorePointer(
+              child: Container(
+                key: const ValueKey('poster-corner-badge'),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: ShapeDecoration(
+                  color: Colors.black.withValues(alpha: 0.68),
+                  shape: smoothShape(AppRadius.tag),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      line1,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: television ? 11.5 : 10.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.25,
+                      ),
+                    ),
+                    Text(
+                      line2,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.85),
+                        fontSize: television ? 10.5 : 9.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.25,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      if (progress case final progress?)
+        Positioned(
+          left: television ? 8 : _coverRadius,
+          right: television ? 8 : _coverRadius,
+          bottom: television ? 8 : 0,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(television ? 2 : 1.5),
+            child: LinearProgressIndicator(
+              value: progress.clamp(0.0, 1.0),
+              minHeight: television ? 4 : 3,
+              color: colors.primaryFixedDim,
+              backgroundColor: Colors.white.withValues(alpha: 0.3),
+              borderRadius: BorderRadius.zero,
+              stopIndicatorColor: Colors.transparent,
+            ),
+          ),
+        ),
+    ];
+    final hasProgressOverlay =
+        tag != null ||
+        (badge != null && selected == null) ||
+        television ||
+        cornerBadge != null ||
+        progress != null;
     final button = _PosterButton(
+      dramaId: drama.id,
+      flightOverlay: hasProgressOverlay
+          ? (context) => IgnorePointer(
+              child: Stack(
+                fit: StackFit.expand,
+                children: progressOverlays(context),
+              ),
+            )
+          : null,
       cover: Stack(
         fit: StackFit.expand,
         children: [
           DramaCover(drama: drama, radius: _coverRadius, details: false),
-          if (tag case final tag?)
-            Positioned(
-              left: 8,
-              top: 8,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  tag,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    height: 1.3,
-                  ),
-                ),
-              ),
-            ),
-          if (badge case final badge? when selected == null)
-            Positioned(
-              right: 8,
-              top: 8,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: colors.primary,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  badge,
-                  style: TextStyle(
-                    color: colors.onPrimary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    height: 1.3,
-                  ),
-                ),
-              ),
-            ),
-          if (television)
-            const IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.all(Radius.circular(_coverRadius)),
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    stops: [.55, 1],
-                    colors: [Colors.transparent, Color(0xB3000000)],
-                  ),
-                ),
-              ),
-            ),
-          if (cornerBadge case (final line1, final line2))
-            Positioned(
-              left: television ? 8 : 6,
-              right: television ? 8 : 6,
-              bottom: progress != null ? (television ? 16 : 8) : 6,
-              child: Align(
-                alignment: Alignment.bottomRight,
-                child: IgnorePointer(
-                  child: Container(
-                    key: const ValueKey('poster-corner-badge'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.68),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(
-                          line1,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: television ? 11.5 : 10.5,
-                            fontWeight: FontWeight.w600,
-                            height: 1.25,
-                          ),
-                        ),
-                        Text(
-                          line2,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.85),
-                            fontSize: television ? 10.5 : 9.5,
-                            fontWeight: FontWeight.w500,
-                            height: 1.25,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          if (progress case final progress?)
-            Positioned(
-              left: television ? 8 : _coverRadius,
-              right: television ? 8 : _coverRadius,
-              bottom: television ? 8 : 0,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(television ? 2 : 1.5),
-                child: LinearProgressIndicator(
-                  value: progress.clamp(0.0, 1.0),
-                  minHeight: television ? 4 : 3,
-                  color: colors.primaryFixedDim,
-                  backgroundColor: Colors.white.withValues(alpha: 0.3),
-                  borderRadius: BorderRadius.zero,
-                  stopIndicatorColor: Colors.transparent,
-                ),
-              ),
-            ),
+          ...progressOverlays(context),
           if (selected case final selected?) ...[
             IgnorePointer(
               child: AnimatedOpacity(

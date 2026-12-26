@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
 import '../app_scope.dart';
+import '../theme/app_theme.dart';
 import 'bar_button.dart';
+import 'motion/list_motion.dart';
 import 'page_header.dart';
 import 'search_field.dart';
 
@@ -153,9 +155,7 @@ class _SourceSelector extends StatelessWidget {
           foregroundColor: colors.onSurface,
           backgroundColor: colors.surfaceContainer,
           side: BorderSide(color: colors.outlineVariant),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(11),
-          ),
+          shape: smoothShape(11),
           textStyle: theme.textTheme.titleSmall?.copyWith(fontSize: 15),
         ),
         child: Row(
@@ -238,33 +238,40 @@ class _RecentSearchFieldState extends State<_RecentSearchField> {
               width: widget.width,
               child: Material(
                 elevation: 3,
-                borderRadius: BorderRadius.circular(12),
+                shape: smoothShape(AppRadius.control),
                 clipBehavior: Clip.antiAlias,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 360),
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    children: [
-                      for (final query in widget.recent)
-                        GestureDetector(
-                          onSecondaryTap: () => widget.onForget?.call(query),
-                          child: ListTile(
-                            dense: true,
-                            leading: const Icon(
-                              Icons.history_rounded,
-                              size: 18,
+                  child: ListMotion(
+                    ids: widget.recent,
+                    builder: (changes) => ListView(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      children: [
+                        for (final query in widget.recent)
+                          changes.item(
+                            GestureDetector(
+                              key: ValueKey(query),
+                              onSecondaryTap: () =>
+                                  widget.onForget?.call(query),
+                              child: ListTile(
+                                dense: true,
+                                leading: const Icon(
+                                  Icons.history_rounded,
+                                  size: 18,
+                                ),
+                                title: Text(
+                                  query,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onTap: () => _pick(query),
+                                onLongPress: () => widget.onForget?.call(query),
+                              ),
                             ),
-                            title: Text(
-                              query,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            onTap: () => _pick(query),
-                            onLongPress: () => widget.onForget?.call(query),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),

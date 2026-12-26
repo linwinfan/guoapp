@@ -737,9 +737,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                     tooltip: tr('全屏'),
                     style: IconButton.styleFrom(
                       backgroundColor: Colors.white.withValues(alpha: .14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      shape: smoothShape(AppRadius.control),
                     ),
                   ),
                 ),
@@ -877,9 +875,9 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                         horizontal: 16,
                         vertical: 10,
                       ),
-                      decoration: BoxDecoration(
+                      decoration: ShapeDecoration(
                         color: Colors.black.withValues(alpha: .72),
-                        borderRadius: BorderRadius.circular(12),
+                        shape: smoothShape(AppRadius.control),
                       ),
                       child: Text(
                         _hint,
@@ -899,7 +897,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             right: right + 12,
             child: Material(
               color: const Color(0xE6322424),
-              borderRadius: BorderRadius.circular(10),
+              shape: smoothShape(10),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
                 child: Row(
@@ -982,9 +980,9 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
 
   Widget _seekBubble(double value) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-    decoration: BoxDecoration(
+    decoration: ShapeDecoration(
       color: Colors.black.withValues(alpha: .5),
-      borderRadius: BorderRadius.circular(12),
+      shape: smoothShape(AppRadius.control),
     ),
     child: Text.rich(
       TextSpan(
@@ -1093,7 +1091,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     final status = _status(drama);
     return Material(
       color: Colors.white.withValues(alpha: .14),
-      borderRadius: BorderRadius.circular(12),
+      shape: smoothShape(AppRadius.control),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: _openEpisodes,
@@ -1219,11 +1217,13 @@ class EpisodeSheet extends StatefulWidget {
 class _EpisodeSheetState extends State<EpisodeSheet> {
   final _selected = <int>{};
   bool _selecting = false;
+  int _toolbarGeneration = 0;
 
   PlaybackSession get _session => widget.session;
 
   void _select(bool selecting) => setState(() {
     _selecting = selecting;
+    _toolbarGeneration++;
     _selected.clear();
   });
 
@@ -1239,61 +1239,92 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SheetHeader(
-            children: _selecting
-                ? [
-                    Expanded(
-                      child: Text(
-                        tr('已选 {0} 集', [_selected.length]),
-                        style: sheetTitle,
-                      ),
+          AnimatedSize(
+            duration: Motion.of(context, Motion.short),
+            curve: Motion.standard,
+            alignment: Alignment.topCenter,
+            child: AnimatedSwitcher(
+              duration: Motion.of(context, Motion.short),
+              switchInCurve: Motion.enter,
+              switchOutCurve: Motion.exit,
+              transitionBuilder: (child, animation) {
+                final active = child.key == ValueKey(_toolbarGeneration);
+                return IgnorePointer(
+                  ignoring: !active,
+                  child: ExcludeFocus(
+                    excluding: !active,
+                    child: ExcludeSemantics(
+                      excluding: !active,
+                      child: FadeTransition(opacity: animation, child: child),
                     ),
-                    TextButton(
-                      onPressed: () => _select(false),
-                      child: Text(tr('取消')),
-                    ),
-                    TextButton(
-                      onPressed: () => setState(() {
-                        all
-                            ? _selected.clear()
-                            : _selected.addAll(
-                                List.generate(episodes.length, (i) => i),
-                              );
-                      }),
-                      child: Text(all ? tr('取消全选') : tr('全选')),
-                    ),
-                    FilledButton(
-                      onPressed: _selected.isEmpty
-                          ? null
-                          : () {
-                              final indexes = _selected.toList()..sort();
-                              Navigator.pop(context);
-                              widget.onDownload(indexes);
-                            },
-                      child: Text(tr('下载')),
-                    ),
-                  ]
-                : [
-                    Expanded(child: Text(tr('选集'), style: sheetTitle)),
-                    if (widget.canDownload)
-                      IconButton(
-                        onPressed: () => _select(true),
-                        icon: const Icon(Icons.download_rounded),
-                        tooltip: tr('下载选集'),
-                      ),
-                    IconButton(
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close_rounded),
-                      tooltip: tr('关闭'),
-                    ),
-                  ],
+                  ),
+                );
+              },
+              child: SheetHeader(
+                key: ValueKey(_toolbarGeneration),
+                children: _selecting
+                    ? [
+                        Expanded(
+                          child: Text(
+                            tr('已选 {0} 集', [_selected.length]),
+                            style: sheetTitle,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => _select(false),
+                          child: Text(tr('取消')),
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() {
+                            all
+                                ? _selected.clear()
+                                : _selected.addAll(
+                                    List.generate(episodes.length, (i) => i),
+                                  );
+                          }),
+                          child: Text(all ? tr('取消全选') : tr('全选')),
+                        ),
+                        FilledButton(
+                          onPressed: _selected.isEmpty
+                              ? null
+                              : () {
+                                  final indexes = _selected.toList()..sort();
+                                  Navigator.pop(context);
+                                  widget.onDownload(indexes);
+                                },
+                          child: Text(tr('下载')),
+                        ),
+                      ]
+                    : [
+                        Expanded(child: Text(tr('选集'), style: sheetTitle)),
+                        if (widget.canDownload)
+                          IconButton(
+                            onPressed: () => _select(true),
+                            icon: const Icon(Icons.download_rounded),
+                            tooltip: tr('下载选集'),
+                          ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(Icons.close_rounded),
+                          tooltip: tr('关闭'),
+                        ),
+                      ],
+              ),
+            ),
           ),
           Expanded(
             child: ListenableBuilder(
               listenable: _session,
               builder: (context, _) => EpisodeGrid(
-                header: !_selecting && _session.detail.seasons.isNotEmpty
-                    ? _seasonBar(context)
+                header: _session.detail.seasons.isNotEmpty
+                    ? AnimatedSize(
+                        duration: Motion.of(context, Motion.short),
+                        curve: Motion.standard,
+                        alignment: Alignment.topCenter,
+                        child: _selecting
+                            ? const SizedBox.shrink()
+                            : _seasonBar(context),
+                      )
                     : null,
                 episodes: episodes,
                 current: _session.index,
@@ -1325,7 +1356,7 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
       child: Material(
         color: colors.surfaceContainerHighest.withValues(alpha: .55),
-        borderRadius: BorderRadius.circular(12),
+        shape: smoothShape(AppRadius.control),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () {
@@ -1414,7 +1445,7 @@ class SeasonSheet extends StatelessWidget {
                   color: current
                       ? colors.primaryContainer
                       : colors.surfaceContainerHighest.withValues(alpha: .55),
-                  borderRadius: BorderRadius.circular(14),
+                  shape: smoothShape(AppRadius.item),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                     onTap: current

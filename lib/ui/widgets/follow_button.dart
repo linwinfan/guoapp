@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app_language.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import 'focus_ring.dart';
 import 'motion/motion_widgets.dart';
@@ -59,6 +60,8 @@ class FollowPill extends StatelessWidget {
     required this.drama,
     this.height = 40,
     this.radius,
+    this.desktopToolbar = false,
+    this.detail = false,
     this.onToggled,
     this.focusNode,
   });
@@ -66,6 +69,8 @@ class FollowPill extends StatelessWidget {
   final Drama drama;
   final double height;
   final double? radius;
+  final bool desktopToolbar;
+  final bool detail;
   final VoidCallback? onToggled;
   final FocusNode? focusNode;
 
@@ -75,54 +80,63 @@ class FollowPill extends StatelessWidget {
     builder: (context, _) {
       final followed = store.isFavorite(drama.id);
       final corner = radius ?? height / 2;
-      return FocusRing(
-        radius: corner,
-        child: FilledButton.tonalIcon(
-          key: const ValueKey('follow-toggle'),
-          focusNode: focusNode,
-          onPressed: () {
-            _toggle(context, store, drama);
-            onToggled?.call();
-          },
-          style: FilledButton.styleFrom(
-            minimumSize: Size(0, height),
-            padding: EdgeInsets.fromLTRB(height / 4, 0, height * 0.35, 0),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(corner),
-            ),
-            iconSize: height * 0.45,
-            textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
-              fontSize: height >= 44 ? 15 : 14,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          icon: ToggleIconSwitcher(
-            child: Icon(
-              followed ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-              key: ValueKey(followed),
-            ),
-          ),
-          label: Stack(
-            alignment: Alignment.center,
-            children: [
-              Visibility(
-                visible: false,
-                maintainSize: true,
-                maintainAnimation: true,
-                maintainState: true,
-                child: Text(tr('已追剧')),
-              ),
-              FadeSwitcher(
-                duration: Motion.short,
-                child: Text(
-                  followed ? tr('已追剧') : tr('追剧'),
-                  key: ValueKey(followed),
-                ),
-              ),
-            ],
+      final button = FilledButton.tonalIcon(
+        key: const ValueKey('follow-toggle'),
+        focusNode: focusNode,
+        onPressed: () {
+          _toggle(context, store, drama);
+          onToggled?.call();
+        },
+        style: FilledButton.styleFrom(
+          minimumSize: Size(0, height),
+          visualDensity: desktopToolbar || detail
+              ? VisualDensity.standard
+              : null,
+          backgroundColor: detail
+              ? Theme.of(context).colorScheme.secondaryContainer
+              : null,
+          foregroundColor: detail
+              ? Theme.of(context).colorScheme.onSecondaryContainer
+              : null,
+          tapTargetSize: desktopToolbar
+              ? MaterialTapTargetSize.shrinkWrap
+              : null,
+          padding: EdgeInsets.fromLTRB(height / 4, 0, height * 0.35, 0),
+          shape: smoothShape(corner),
+          splashFactory: desktopToolbar ? NoSplash.splashFactory : null,
+          iconSize: height * 0.45,
+          textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+            fontSize: height >= 44 ? 15 : 14,
+            fontWeight: FontWeight.w600,
           ),
         ),
+        icon: ToggleIconSwitcher(
+          child: Icon(
+            followed ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+            key: ValueKey(followed),
+          ),
+        ),
+        label: Stack(
+          alignment: Alignment.center,
+          children: [
+            Visibility(
+              visible: false,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: Text(tr('已追剧')),
+            ),
+            FadeSwitcher(
+              duration: Motion.short,
+              child: Text(
+                followed ? tr('已追剧') : tr('追剧'),
+                key: ValueKey(followed),
+              ),
+            ),
+          ],
+        ),
       );
+      return desktopToolbar ? button : FocusRing(radius: corner, child: button);
     },
   );
 }

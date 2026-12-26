@@ -9,6 +9,7 @@ import '../../cover_loader.dart';
 import '../../models.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
+import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 
 const vipGold = Color(0xFFF6C86B);
@@ -20,9 +21,9 @@ class VipBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-    decoration: BoxDecoration(
+    decoration: ShapeDecoration(
       color: vipGold,
-      borderRadius: BorderRadius.circular(6),
+      shape: smoothShape(AppRadius.tag),
     ),
     child: const Text(
       'VIP',
@@ -56,6 +57,63 @@ class DramaCover extends StatelessWidget {
   final int decodeWidth;
   static const imagesDisabled = bool.fromEnvironment('DISABLE_REMOTE_IMAGES');
 
+  static Widget buildOverlay(
+    BuildContext context, {
+    required Drama drama,
+    bool details = true,
+    int? rank,
+    bool showScore = false,
+  }) => IgnorePointer(
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        if (details)
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.center,
+                end: Alignment.bottomCenter,
+                colors: [Colors.transparent, Color(0xC7000000)],
+              ),
+            ),
+          ),
+        if (details && (drama.badge.isNotEmpty || drama.episodes > 0))
+          Positioned(
+            left: 9,
+            bottom: 9,
+            child: Text(
+              drama.badge.isNotEmpty
+                  ? drama.badge
+                  : tr('共 {0} 集', [drama.episodes]),
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+            ),
+          ),
+        if (details && showScore && drama.score.isNotEmpty)
+          Positioned(
+            right: 9,
+            bottom: 9,
+            child: Text(
+              drama.score,
+              style: const TextStyle(
+                color: Color(0xFFFFC542),
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        if (details && drama.vip)
+          Positioned(
+            left: rank == null ? 8 : null,
+            right: rank == null ? null : 8,
+            top: 8,
+            child: const VipBadge(),
+          ),
+        if (rank case final rank?)
+          Positioned(left: 0, top: 0, child: RankBadge(rank: rank)),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -71,7 +129,7 @@ class DramaCover extends StatelessWidget {
     );
     Widget image = !imagesDisabled && drama.id.isNotEmpty
         ? CoverImage(
-            key: ValueKey('${drama.id}\u0000${drama.cover}'),
+            key: ValueKey(drama.id),
             drama: drama,
             repository: AppScope.of(context).repository,
             placeholder: placeholder,
@@ -105,51 +163,14 @@ class DramaCover extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           image,
-          if (details)
-            const IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.center,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Color(0xC7000000)],
-                  ),
-                ),
-              ),
+          if (details || rank != null)
+            buildOverlay(
+              context,
+              drama: drama,
+              details: details,
+              rank: rank,
+              showScore: showScore,
             ),
-          if (details && (drama.badge.isNotEmpty || drama.episodes > 0))
-            Positioned(
-              left: 9,
-              bottom: 9,
-              child: Text(
-                drama.badge.isNotEmpty
-                    ? drama.badge
-                    : tr('共 {0} 集', [drama.episodes]),
-                style: const TextStyle(color: Colors.white, fontSize: 12),
-              ),
-            ),
-          if (details && showScore && drama.score.isNotEmpty)
-            Positioned(
-              right: 9,
-              bottom: 9,
-              child: Text(
-                drama.score,
-                style: const TextStyle(
-                  color: Color(0xFFFFC542),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          if (details && drama.vip)
-            Positioned(
-              left: rank == null ? 8 : null,
-              right: rank == null ? null : 8,
-              top: 8,
-              child: const VipBadge(),
-            ),
-          if (rank case final rank?)
-            Positioned(left: 0, top: 0, child: RankBadge(rank: rank)),
         ],
       ),
     );
@@ -169,13 +190,15 @@ class RankBadge extends StatelessWidget {
       height: 26,
       padding: const EdgeInsets.symmetric(horizontal: 8),
       alignment: Alignment.center,
-      decoration: BoxDecoration(
+      decoration: ShapeDecoration(
         color: !top
             ? const Color(0x8C000000)
             : theme.brightness == Brightness.dark
             ? theme.colorScheme.inversePrimary
             : theme.colorScheme.primary,
-        borderRadius: const BorderRadius.only(bottomRight: Radius.circular(10)),
+        shape: const RoundedSuperellipseBorder(
+          borderRadius: BorderRadius.only(bottomRight: Radius.circular(10)),
+        ),
       ),
       child: Text(
         '$rank',
@@ -213,14 +236,19 @@ class CoverImage extends StatefulWidget {
 class _CoverImageState extends State<CoverImage>
     with SingleTickerProviderStateMixin {
   CoverRequest? _request;
-  Future<CoverAsset>? _asset;
   CoverAsset? _direct;
+  CoverAsset? _resolvedAsset;
+  CoverAsset? _previousAsset;
+  int _loadToken = 0;
+  bool _loading = false;
+  bool _loadFailed = false;
   AnimationController? _fadeController;
   CurvedAnimation? _fadeOpacity;
   final _opacityProxy = ProxyAnimation(kAlwaysCompleteAnimation);
   Duration _fadeDuration = Motion.medium;
   bool _asyncDecoding = false;
   bool _fadeComplete = false;
+  bool _hasPaintedFrame = false;
   int _revision = 0;
   bool _failed = false;
   bool _retryOnFailure = false;
@@ -263,6 +291,17 @@ class _CoverImageState extends State<CoverImage>
         oldWidget.drama.source != widget.drama.source ||
         oldWidget.drama.id != widget.drama.id ||
         oldWidget.drama.cover != widget.drama.cover) {
+      final sameDrama =
+          oldWidget.repository == widget.repository &&
+          oldWidget.drama.source == widget.drama.source &&
+          oldWidget.drama.id == widget.drama.id;
+      if (sameDrama) {
+        _previousAsset = _direct ?? _resolvedAsset ?? _previousAsset;
+      } else {
+        _previousAsset = null;
+        _hasPaintedFrame = false;
+      }
+      _resolvedAsset = null;
       _failed = _retryOnFailure = _cacheRecovered = false;
       _failedAsset = null;
       _revision = widget.repository.catalogUpdates.coverRevision(
@@ -323,17 +362,25 @@ class _CoverImageState extends State<CoverImage>
   void _load({bool allowCached = true}) {
     _request?.cancel();
     _request = null;
+    final token = ++_loadToken;
+    _loadFailed = false;
     _resetFade();
     if (allowCached) {
       final cached = widget.repository.cachedCover(widget.drama);
       if (cached != null) {
         _direct = cached;
-        _asset = null;
+        _resolvedAsset = null;
+        _previousAsset = null;
+        _loading = false;
         return;
       }
       _direct = null;
-      _asset = CoverLoader.cached(widget.repository, widget.drama);
-      if (_asset != null) return;
+      final cachedFuture = CoverLoader.cached(widget.repository, widget.drama);
+      if (cachedFuture != null) {
+        _loading = true;
+        _attachFuture(cachedFuture, token);
+        return;
+      }
     } else {
       _direct = null;
     }
@@ -341,7 +388,29 @@ class _CoverImageState extends State<CoverImage>
       widget.repository,
       widget.drama,
     );
-    _asset = request.asset;
+    _loading = true;
+    _attachFuture(request.asset, token);
+  }
+
+  void _attachFuture(Future<CoverAsset> future, int token) {
+    future.then(
+      (asset) {
+        if (!mounted || token != _loadToken) return;
+        setState(() {
+          _loading = false;
+          _loadFailed = false;
+          _resolvedAsset = asset;
+          _previousAsset = null;
+        });
+      },
+      onError: (Object _) {
+        if (!mounted || token != _loadToken) return;
+        setState(() {
+          _loading = false;
+          _loadFailed = true;
+        });
+      },
+    );
   }
 
   void _metadataChanged() {
@@ -382,15 +451,24 @@ class _CoverImageState extends State<CoverImage>
     }
     if (!mounted) return;
     _request?.cancel();
+    final token = ++_loadToken;
     setState(() {
       _request = null;
       _direct = null;
+      _resolvedAsset = null;
+      _previousAsset = null;
+      _hasPaintedFrame = false;
+      _loading = true;
+      _loadFailed = false;
       _resetFade();
       _failed = _retryOnFailure = false;
       _failedAsset = null;
-      _asset = widget.repository.cover(
-        widget.repository.catalogUpdates.current(widget.drama),
-        force: true,
+      _attachFuture(
+        widget.repository.cover(
+          widget.repository.catalogUpdates.current(widget.drama),
+          force: true,
+        ),
+        token,
       );
     });
   }
@@ -401,7 +479,12 @@ class _CoverImageState extends State<CoverImage>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         widget.repository.forgetCover(widget.drama);
-        setState(() => _load(allowCached: false));
+        setState(() {
+          _previousAsset = null;
+          _resolvedAsset = null;
+          _hasPaintedFrame = false;
+          _load(allowCached: false);
+        });
       });
       return widget.placeholder;
     }
@@ -433,8 +516,12 @@ class _CoverImageState extends State<CoverImage>
     int? frame,
     bool wasSynchronouslyLoaded,
   ) {
+    if (wasSynchronouslyLoaded || frame != null) {
+      _hasPaintedFrame = true;
+    }
     if (wasSynchronouslyLoaded || _fadeComplete) return child;
     if (frame == null) {
+      if (_hasPaintedFrame) return child;
       _asyncDecoding = true;
       return widget.placeholder;
     }
@@ -448,25 +535,23 @@ class _CoverImageState extends State<CoverImage>
 
   @override
   Widget build(BuildContext context) {
-    if (_direct case final direct?) return _image(direct);
-    return FutureBuilder<CoverAsset>(
-      future: _asset,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return widget.placeholder;
-        }
-        if (snapshot.hasError || !snapshot.hasData) return _failure(null);
-        return _image(snapshot.data!);
-      },
-    );
+    final asset = _direct ?? _resolvedAsset ?? _previousAsset;
+    if (asset != null) return _image(asset);
+    if (_loading) return widget.placeholder;
+    if (_loadFailed) return _failure(null);
+    return widget.placeholder;
   }
 
   Widget _image(CoverAsset asset) {
-    final opacity = _fadeComplete ? null : _opacityProxy;
+    final opacity =
+        _fadeController == null && (_fadeComplete || _hasPaintedFrame)
+        ? null
+        : _opacityProxy;
     if (asset.bytes case final bytes?) {
       return Image.memory(
         bytes,
         fit: BoxFit.cover,
+        gaplessPlayback: true,
         cacheWidth: widget.decodeWidth,
         opacity: opacity,
         excludeFromSemantics: true,
@@ -477,6 +562,7 @@ class _CoverImageState extends State<CoverImage>
     return Image.file(
       File(asset.path!),
       fit: BoxFit.cover,
+      gaplessPlayback: true,
       cacheWidth: widget.decodeWidth,
       opacity: opacity,
       excludeFromSemantics: true,

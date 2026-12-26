@@ -32,6 +32,14 @@ constexpr std::chrono::milliseconds kResizeTimeoutHint{95};
 constexpr std::chrono::milliseconds kResizeRaceWindow{2000};
 constexpr int kMaxResizeRecoveryAttempts = 3;
 
+std::optional<bool> SystemAnimationsDisabled() {
+  BOOL enabled = TRUE;
+  if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) {
+    return std::nullopt;
+  }
+  return enabled == FALSE;
+}
+
 std::wstring Utf16FromUtf8(const std::string& text) {
   if (text.empty()) return {};
   const int length = MultiByteToWideChar(
@@ -59,6 +67,18 @@ std::optional<int> IntArgument(const flutter::EncodableMap& args,
   if (const auto* value = std::get_if<int32_t>(&found->second)) return *value;
   if (const auto* value = std::get_if<int64_t>(&found->second)) {
     return static_cast<int>(*value);
+  }
+  return std::nullopt;
+}
+
+std::optional<double> DoubleArgument(const flutter::EncodableMap& args,
+                                     const char* key) {
+  const auto found = args.find(flutter::EncodableValue(key));
+  if (found == args.end()) return std::nullopt;
+  if (const auto* value = std::get_if<double>(&found->second)) return *value;
+  if (const auto* value = std::get_if<int32_t>(&found->second)) return *value;
+  if (const auto* value = std::get_if<int64_t>(&found->second)) {
+    return static_cast<double>(*value);
   }
   return std::nullopt;
 }
@@ -156,6 +176,14 @@ bool FlutterWindow::OnCreate() {
   device_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() == "getDisableAnimations") {
+          if (const auto disabled = SystemAnimationsDisabled()) {
+            result->Success(flutter::EncodableValue(*disabled));
+          } else {
+            result->Success();
+          }
+          return;
+        }
         if (call.method_name() == "setFullScreen") {
           const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
           const bool* enabled = nullptr;
@@ -190,6 +218,19 @@ bool FlutterWindow::OnCreate() {
             return;
           }
           EnterMiniWindow(*aspect, *args);
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "setMinimumSize") {
+          const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+          const auto width = args ? DoubleArgument(*args, "width") : std::nullopt;
+          const auto height = args ? DoubleArgument(*args, "height") : std::nullopt;
+          if (!width || !height || !(*width >= 0) || !(*height >= 0)) {
+            result->Error("bad_args", "width and height are required");
+            return;
+          }
+          minimum_width_ = *width;
+          minimum_height_ = *height;
           result->Success();
           return;
         }
@@ -728,6 +769,22 @@ bool FlutterWindow::SetWindowFrame(const flutter::EncodableMap& args) {
   return true;
 }
 
+void FlutterWindow::ApplyMinimumTrackSize(HWND window, MINMAXINFO* info) const {
+  if (mini_ || minimum_width_ <= 0 || minimum_height_ <= 0) return;
+  const double scale = WindowScale(window);
+  LONG width = std::lround(minimum_width_ * scale);
+  LONG height = std::lround(minimum_height_ * scale);
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
+  if (GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+                     &monitor)) {
+    width = std::min(width, monitor.rcWork.right - monitor.rcWork.left);
+    height = std::min(height, monitor.rcWork.bottom - monitor.rcWork.top);
+  }
+  info->ptMinTrackSize.x = std::max(info->ptMinTrackSize.x, width);
+  info->ptMinTrackSize.y = std::max(info->ptMinTrackSize.y, height);
+}
+
 bool FlutterWindow::SetBossKey(const flutter::EncodableMap* args) {
   HWND window = GetHandle();
   UnregisterHotKey(window, kBossKeyId);
@@ -815,6 +872,13 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_SETTINGCHANGE && device_channel_) {
+    if (const auto disabled = SystemAnimationsDisabled()) {
+      device_channel_->InvokeMethod(
+          "disableAnimationsChanged",
+          std::make_unique<flutter::EncodableValue>(*disabled));
+    }
+  }
   if (message == WM_ENTERSIZEMOVE) {
     in_size_move_ = true;
     size_move_sizing_notified_ = false;
@@ -832,6 +896,15 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (resize_recovery_pending_) {
       ScheduleResizeRecovery();
     }
+  }
+
+  if (message == WM_GETMINMAXINFO) {
+    if (flutter_controller_) {
+      flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
+                                                    lparam);
+    }
+    ApplyMinimumTrackSize(hwnd, reinterpret_cast<MINMAXINFO*>(lparam));
+    return 0;
   }
 
   bool forward_to_plugins = true;

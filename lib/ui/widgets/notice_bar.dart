@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_tokens.dart';
+
 enum NoticeKind { info, success, error }
 
 SnackBar noticeBar(
@@ -13,7 +15,7 @@ SnackBar noticeBar(
   elevation: 0,
   margin: const EdgeInsets.symmetric(horizontal: 24),
   padding: const EdgeInsets.symmetric(vertical: 12),
-  shape: const RoundedRectangleBorder(),
+  shape: const RoundedSuperellipseBorder(),
   content: _Notice(message, kind),
 );
 
@@ -28,12 +30,7 @@ class _Notice extends StatelessWidget {
     final colors = theme.colorScheme;
     final (icon, color) = switch (kind) {
       NoticeKind.info => (Icons.info_outline_rounded, colors.primary),
-      NoticeKind.success => (
-        Icons.check_circle_rounded,
-        theme.brightness == Brightness.dark
-            ? const Color(0xFF63DBAE)
-            : const Color(0xFF13845F),
-      ),
+      NoticeKind.success => (Icons.check_circle_rounded, colors.success),
       NoticeKind.error => (Icons.error_outline_rounded, colors.error),
     };
     return Center(

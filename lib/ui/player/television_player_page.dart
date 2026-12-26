@@ -9,6 +9,7 @@ import '../../drama_skip_range.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
+import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import '../widgets/motion/motion_widgets.dart';
 import 'danmaku_overlay.dart';
@@ -47,7 +48,7 @@ class TelevisionPlayerPage extends StatefulWidget {
 }
 
 class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final _surface = FocusNode(debugLabel: 'tv-player');
   final _bar = FocusNode(debugLabel: 'tv-player-bar');
   final _previous = FocusNode();
@@ -71,6 +72,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   bool _visible = true;
   bool _failed = false;
   _Menu? _menu;
+  _Menu? _displayedMenu;
+  late final AnimationController _menuController;
+  late final CurvedAnimation _menuAnimation;
+  int _menuGeneration = 0;
   Duration? _seekTarget;
   Duration _seekFrom = Duration.zero;
   int _seekOffset = 0;
@@ -81,6 +86,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   @override
   void initState() {
     super.initState();
+    _menuController = AnimationController(vsync: this);
+    _menuAnimation = CurvedAnimation(
+      parent: _menuController,
+      curve: Motion.enter,
+      reverseCurve: Motion.exit,
+    );
+    _menuController.addStatusListener(_menuAnimationStatusChanged);
     WidgetsBinding.instance.addObserver(this);
     _session.addListener(_changed);
     _session.skipNotice.addListener(_onSkipNotice);
@@ -91,6 +103,25 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _play.requestFocus();
       _onSkipNotice();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final duration = Motion.of(context, Motion.short);
+    _menuController
+      ..duration = duration
+      ..reverseDuration = duration;
+  }
+
+  void _menuAnimationStatusChanged(AnimationStatus status) {
+    if (status != AnimationStatus.dismissed ||
+        _menu != null ||
+        _displayedMenu == null ||
+        !mounted) {
+      return;
+    }
+    setState(() => _displayedMenu = null);
   }
 
   @override
@@ -130,6 +161,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _seekCommit?.cancel();
     _seekDisplay?.cancel();
     _noticeTimer?.cancel();
+    _menuController.removeStatusListener(_menuAnimationStatusChanged);
+    _menuAnimation.dispose();
+    _menuController.dispose();
     for (final node in [
       _surface,
       _bar,
@@ -389,11 +423,19 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _options.add(FocusNode());
     }
     _hideTimer?.cancel();
-    setState(() => _menu = menu);
+    final generation = ++_menuGeneration;
+    setState(() {
+      _menu = menu;
+      _displayedMenu = menu;
+    });
+    _menuController.forward();
     final selected = _selected(menu);
     final index = selected == null ? 0 : values.indexOf(selected);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _menu == menu) {
+      if (mounted &&
+          _menu == menu &&
+          _displayedMenu == menu &&
+          _menuGeneration == generation) {
         _options[index < 0 ? 0 : index].requestFocus();
       }
     });
@@ -402,8 +444,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   void _closeMenu({bool refocus = true}) {
     final menu = _menu;
     if (menu == null) return;
+    _menuGeneration++;
     setState(() => _menu = null);
     if (refocus) _button(menu).requestFocus();
+    _menuController.reverse();
     _scheduleHide();
   }
 
@@ -652,12 +696,16 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                     ),
                     if (!_visible && _seekShown)
                       _progress(bottom: 27, focusable: false),
-                    ExcludeFocus(
-                      excluding: !_visible || failed,
-                      child: Visibility(
-                        visible: _visible,
-                        maintainState: true,
-                        child: _controls(context),
+                    IgnorePointer(
+                      ignoring: !_visible || failed,
+                      child: ExcludeFocus(
+                        excluding: !_visible || failed,
+                        child: AnimatedOpacity(
+                          opacity: _visible ? 1 : 0,
+                          duration: Motion.of(context, Motion.short),
+                          curve: _visible ? Motion.enter : Motion.exit,
+                          child: _controls(context),
+                        ),
                       ),
                     ),
                     if (_session.saveWarning case final warning?)
@@ -681,7 +729,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   Widget _controls(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final playing = _session.player.state.playing;
-    final menu = _menu;
+    final menu = _displayedMenu;
+    final menuOpen = _menu != null;
     final preferences = _session.preferences;
     return Stack(
       fit: StackFit.expand,
@@ -802,19 +851,43 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
             ],
           ),
         ),
-        if (menu != null)
-          Positioned(
-            left: 0,
-            top: 0,
-            child: CompositedTransformFollower(
-              link: _links[menu]!,
-              showWhenUnlinked: false,
-              targetAnchor: Alignment.topRight,
-              followerAnchor: Alignment.bottomRight,
-              offset: const Offset(0, -20),
-              child: _MenuEnter(key: ValueKey(menu), child: _menuBody(menu)),
-            ),
+        Positioned.fill(
+          child: Stack(
+            fit: StackFit.passthrough,
+            children: [
+              if (menu case final displayed?)
+                Align(
+                  alignment: Alignment.topLeft,
+                  child: CompositedTransformFollower(
+                    link: _links[displayed]!,
+                    showWhenUnlinked: false,
+                    targetAnchor: Alignment.topRight,
+                    followerAnchor: Alignment.bottomRight,
+                    offset: const Offset(0, -20),
+                    child: IgnorePointer(
+                      ignoring: !menuOpen,
+                      child: ExcludeFocus(
+                        excluding: !menuOpen,
+                        child: ExcludeSemantics(
+                          excluding: !menuOpen,
+                          child: FadeTransition(
+                            opacity: _menuAnimation,
+                            child: SlideTransition(
+                              position: Tween<Offset>(
+                                begin: const Offset(.04, 0),
+                                end: Offset.zero,
+                              ).animate(_menuAnimation),
+                              child: _menuBody(displayed),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
+        ),
       ],
     );
   }
@@ -1023,10 +1096,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                       horizontal: 12,
                       vertical: 4,
                     ),
-                    decoration: BoxDecoration(
+                    decoration: ShapeDecoration(
                       color: Colors.white,
-                      borderRadius: BorderRadius.circular(8),
-                      boxShadow: const [
+                      shape: smoothShape(8),
+                      shadows: const [
                         BoxShadow(
                           color: Color(0x59000000),
                           blurRadius: 14,
@@ -1241,10 +1314,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     };
     return Container(
       padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
+      decoration: ShapeDecoration(
         color: const Color(0xF018181A),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: const [
+        shape: smoothShape(16),
+        shadows: const [
           BoxShadow(
             color: Color(0x80000000),
             blurRadius: 32,
@@ -1277,7 +1350,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                     child: InkWell(
                       focusNode: _options[index],
                       onTap: () => _pick(menu, value),
-                      borderRadius: BorderRadius.circular(10),
+                      customBorder: smoothShape(10),
                       focusColor: Colors.transparent,
                       hoverColor: Colors.transparent,
                       highlightColor: Colors.transparent,
@@ -1285,9 +1358,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                       child: Container(
                         height: 44,
                         padding: const EdgeInsets.fromLTRB(12, 0, 18, 0),
-                        decoration: BoxDecoration(
+                        decoration: ShapeDecoration(
                           color: focused ? colors.primary : null,
-                          borderRadius: BorderRadius.circular(10),
+                          shape: smoothShape(10),
                         ),
                         child: Row(
                           spacing: 8,
@@ -1349,10 +1422,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         return Container(
           width: 396,
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
+          decoration: ShapeDecoration(
             color: const Color(0xF018181A),
-            borderRadius: BorderRadius.circular(16),
-            boxShadow: const [
+            shape: smoothShape(16),
+            shadows: const [
               BoxShadow(
                 color: Color(0x80000000),
                 blurRadius: 32,
@@ -1418,7 +1491,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                         child: InkWell(
                           focusNode: _options[index],
                           onTap: () => _pick(_Menu.skip, item),
-                          borderRadius: BorderRadius.circular(10),
+                          customBorder: smoothShape(10),
                           focusColor: Colors.transparent,
                           hoverColor: Colors.transparent,
                           highlightColor: Colors.transparent,
@@ -1426,11 +1499,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                           child: Container(
                             height: 44,
                             padding: const EdgeInsets.symmetric(horizontal: 12),
-                            decoration: BoxDecoration(
+                            decoration: ShapeDecoration(
                               color: focused
                                   ? colors.primary
                                   : Colors.white.withValues(alpha: .06),
-                              borderRadius: BorderRadius.circular(10),
+                              shape: smoothShape(10),
                             ),
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
@@ -1480,13 +1553,14 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                         ? accent
                         : Colors.white.withValues(alpha: .56);
                     return Semantics(
-                      label: '$title ${active ? formatSkipClock(seconds) : tr('关闭')}',
+                      label:
+                          '$title ${active ? formatSkipClock(seconds) : tr('关闭')}',
                       button: true,
                       excludeSemantics: true,
                       child: InkWell(
                         focusNode: _options[index],
                         onTap: () => _pick(_Menu.skip, item),
-                        borderRadius: BorderRadius.circular(10),
+                        customBorder: smoothShape(10),
                         focusColor: Colors.transparent,
                         hoverColor: Colors.transparent,
                         highlightColor: Colors.transparent,
@@ -1496,11 +1570,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                             horizontal: 12,
                             vertical: 10,
                           ),
-                          decoration: BoxDecoration(
+                          decoration: ShapeDecoration(
                             color: focused
                                 ? colors.primary
                                 : Colors.white.withValues(alpha: .06),
-                            borderRadius: BorderRadius.circular(10),
+                            shape: smoothShape(10),
                           ),
                           child: Row(
                             spacing: 10,
@@ -1599,9 +1673,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       alignment: Alignment.topCenter,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        decoration: BoxDecoration(
+        decoration: ShapeDecoration(
           color: const Color(0xE6322424),
-          borderRadius: BorderRadius.circular(12),
+          shape: smoothShape(AppRadius.control),
         ),
         child: Text(
           warning,
@@ -1637,29 +1711,4 @@ class _Shade extends StatelessWidget {
       ),
     ),
   );
-}
-
-class _MenuEnter extends StatelessWidget {
-  const _MenuEnter({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final duration = Motion.of(context, Motion.medium);
-    if (duration == Duration.zero) return child;
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: duration,
-      curve: Motion.enter,
-      builder: (context, t, child) => Opacity(
-        opacity: t,
-        child: Transform.translate(
-          offset: Offset(24 * (1 - t), 0),
-          child: child,
-        ),
-      ),
-      child: child,
-    );
-  }
 }

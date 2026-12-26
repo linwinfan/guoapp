@@ -3,10 +3,15 @@ import 'dart:async';
 import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
+import 'package:duanju_app/ui/app.dart';
 import 'package:duanju_app/ui/app_scope.dart';
+import 'package:duanju_app/ui/explore/explore_hero.dart';
 import 'package:duanju_app/ui/explore/explore_page.dart';
+import 'package:duanju_app/ui/terms_page.dart';
 import 'package:duanju_app/ui/widgets/drama_grid.dart';
+import 'package:duanju_app/ui/widgets/drama_tile.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fakes.dart';
@@ -15,6 +20,10 @@ class _ExploreTestRepository extends FakeRepository {
   final pendingRecommendations = <Completer<CatalogPage>>[];
   final pendingCatalogs = <String, Completer<CatalogPage>>{};
   final pendingCovers = <String, Completer<CoverAsset>>{};
+
+  @override
+  Future<bool> sourceDevices(String source, {bool register = false}) async =>
+      true;
 
   @override
   Future<CatalogPage> recommendations(
@@ -168,7 +177,8 @@ void main() {
   );
 
   testWidgets(
-    'desktop mode switches tabs and back without key or controller conflicts',
+    'desktop sidebar preserves recommendations and the pending category on return',
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -178,43 +188,146 @@ void main() {
       final store = await openStore();
       await store.setExploreBanner(false);
 
-      await tester.pumpWidget(
-        _buildExploreApp(
-          repository: repository,
-          store: store,
-          formFactor: FormFactor.window,
-        ),
-      );
+      await store.setAcceptedTerms(termsVersion);
+      await tester.pumpWidget(DuanjuApp(repository: repository, store: store));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      Future<void> selectTab(String name) async {
+        await tester.tap(find.byKey(ValueKey('nav-$name')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump();
+      }
 
       repository.pendingRecommendations.single.complete(
         CatalogPage([drama('e1', title: '推荐剧一')]),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.pump();
       expect(find.text('推荐剧一'), findsOneWidget);
 
-      await tester.tap(find.text('真人剧'));
+      await selectTab('categories');
+      await tester.tap(find.byKey(const ValueKey('category-short_play')));
       await tester.pump();
       expect(find.byType(DramaGridSkeleton), findsOneWidget);
+      final pending = repository.pendingCatalogs['hongguo|short_play|1']!;
 
-      await tester.tap(find.text('推荐'));
-      await tester.pump();
+      await selectTab('explore');
       expect(find.text('推荐剧一'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.pump();
       expect(find.byType(DramaGridSkeleton), findsNothing);
+      expect(repository.pendingRecommendations, hasLength(1));
 
-      await tester.tap(find.text('真人剧'));
-      await tester.pump();
-      repository.pendingCatalogs['hongguo|short_play|1']!.complete(
-        CatalogPage([drama('s1', title: '真人剧一')]),
-      );
+      await selectTab('categories');
+      expect(repository.pendingCatalogs['hongguo|short_play|1'], same(pending));
+      pending.complete(CatalogPage([drama('s1', title: '真人剧一')]));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
       expect(find.text('真人剧一'), findsOneWidget);
+      expect(find.byType(DramaGridSkeleton), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'television 960x540 shows compact hero and complete 6-column first row',
+    (tester) async {
+      tester.view.physicalSize = const Size(960, 540);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final repository = _ExploreTestRepository();
+      final store = await openStore();
+      final resumed = drama(
+        'r1',
+        title: '八五养娃兴家两相宜',
+        category: '年代',
+        episodes: 486,
+      );
+      await store.saveWatch(watching(resumed, episode: 1));
+
+      await tester.pumpWidget(
+        AppScope(
+          repository: repository,
+          formFactor: FormFactor.television,
+          child: MaterialApp(
+            home: Column(
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    televisionInset,
+                    27,
+                    televisionInset,
+                    8,
+                  ),
+                  child: SizedBox(height: 48),
+                ),
+                Expanded(child: ExplorePage(store: store)),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      repository.pendingRecommendations.single.complete(
+        CatalogPage([
+          for (var i = 1; i <= 8; i++)
+            drama(
+              't$i',
+              title: '测试长标题短剧第$i部两行显示验证',
+              category: '年代',
+              episodes: 100 * i,
+            ),
+        ]),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+
+      final heroRect = tester.getRect(find.byType(ExploreHero));
+      expect(heroRect.height, 116);
+      expect(heroRect.width, 844);
+
+      final playRect = tester.getRect(find.text('继续第 1 集'));
+      final detailRect = tester.getRect(find.text('详情'));
+      final titleRect = tester.getRect(find.text('八五养娃兴家两相宜'));
+      expect(playRect.left, greaterThan(titleRect.left));
+      expect(detailRect.left, greaterThan(playRect.right));
+      expect((playRect.center.dy - detailRect.center.dy).abs(), lessThan(1));
+
+      final tiles = find.byType(DramaTile);
+      expect(tiles, findsNWidgets(6));
+      final firstRowTop = tester.getRect(tiles.at(0)).top;
+      for (var i = 0; i < 6; i++) {
+        final rect = tester.getRect(tiles.at(i));
+        expect(rect.top, firstRowTop);
+        expect(rect.bottom, lessThanOrEqualTo(540));
+      }
+
+      final allTiles = find.byType(DramaTile, skipOffstage: false);
+      expect(allTiles, findsNWidgets(8));
+      expect(tester.getRect(allTiles.at(6)).top, greaterThan(540));
+
+      // Moving focus from Hero to the grid softens the unfocused primary CTA.
+      FocusManager.instance.highlightStrategy =
+          FocusHighlightStrategy.alwaysTraditional;
+      addTearDown(
+        () => FocusManager.instance.highlightStrategy =
+            FocusHighlightStrategy.automatic,
+      );
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+
+      final playButton = tester.widget<FilledButton>(
+        find.ancestor(
+          of: find.text('继续第 1 集'),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      final bg = playButton.style?.backgroundColor?.resolve(const {});
+      expect(bg?.a, lessThan(0.5));
 
       await tester.pump(const Duration(milliseconds: 250));
     },

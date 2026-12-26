@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -8,37 +9,46 @@ import '../../app_language.dart';
 import '../../drama_feed.dart';
 import '../../models.dart';
 import '../app_scope.dart';
+import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import 'drama_tile.dart';
 import 'focus_ring.dart';
 import 'motion/motion_widgets.dart';
 
-(int, double, double) _desktopGrid(double width, {bool progress = false}) {
-  final ratio = math.sqrt(width / 1080).clamp(1.0, 1.65);
-  final gap = 18.0 * ratio;
-  final target = (progress ? 164.0 : 196.0) * ratio;
-  final columns = math.max(2, ((width + gap) / target).floor());
-  return (columns, gap, (progress ? 22.0 : 24.0) * ratio);
+(int, double, double) desktopGridMetrics(
+  double width, {
+  bool progress = false,
+  double columnStride = 164.0,
+}) {
+  const gap = 18.0;
+  final columns = math.max(2, ((width + gap) / columnStride).floor());
+  return (columns, gap, progress ? 22.0 : 24.0);
+}
+
+(int, double, double) _padGridMetrics(double width, {bool progress = false}) {
+  const gap = 16.0;
+  final columns = ((width + gap) / 136).floor().clamp(1, 99);
+  return (columns, gap, progress ? 20.0 : 22.0);
 }
 
 (int, double, double) _gridLayoutFor(FormFactor form, double width) =>
     switch (form) {
       FormFactor.phone => (3, 10.0, 22.0),
       FormFactor.television => (
-        ((width + 20) / 120).floor().clamp(3, 8),
+        ((width + 20) / 140).floor().clamp(3, 7),
         20.0,
         24.0,
       ),
-      FormFactor.window => _desktopGrid(width),
-      FormFactor.pad => ((width / 180).floor().clamp(4, 9), 18.0, 22.0),
+      FormFactor.window => desktopGridMetrics(width),
+      FormFactor.pad => _padGridMetrics(width),
     };
 
 (int, double, double) _posterGridLayoutFor(FormFactor form, double width) =>
     switch (form) {
       FormFactor.phone => (3, 10.0, 20.0),
       FormFactor.television => (6, 20.0, 24.0),
-      FormFactor.window => _desktopGrid(width, progress: true),
-      FormFactor.pad => (((width + 16) / 136).floor().clamp(1, 99), 16.0, 20.0),
+      FormFactor.window => desktopGridMetrics(width, progress: true),
+      FormFactor.pad => _padGridMetrics(width, progress: true),
     };
 
 (int, double, double) _gridLayout(BuildContext context, double width) =>
@@ -62,6 +72,12 @@ SliverGridDelegate dramaGridDelegate(BuildContext context, double width) {
 
 class GridColumnsRef {
   int value = 1;
+  int topRow = 0;
+  double _columnStride = 0;
+  double _rowStride = 0;
+
+  Offset position(int index) =>
+      Offset((index % value) * _columnStride, (index ~/ value) * _rowStride);
 }
 
 class AdaptivePosterGridDelegate extends SliverGridDelegate {
@@ -121,9 +137,15 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
             textScaler: textScaler,
             television: television,
           );
+    final mainStride = mainExtent + runSpacing;
+    columnsRef?._columnStride = tileWidth + spacing;
+    columnsRef?._rowStride = mainStride;
+    columnsRef?.topRow = mainStride > 0
+        ? math.max(0, (constraints.scrollOffset / mainStride).floor())
+        : 0;
     return SliverGridRegularTileLayout(
       crossAxisCount: columns,
-      mainAxisStride: mainExtent + runSpacing,
+      mainAxisStride: mainStride,
       crossAxisStride: tileWidth + spacing,
       childMainAxisExtent: mainExtent,
       childCrossAxisExtent: tileWidth,
@@ -165,9 +187,12 @@ class DramaSliverGrid extends StatefulWidget {
     this.rankOf,
     this.watchedOf,
     this.autofocus = false,
-    this.entered,
     this.showScore = false,
     this.exploreBlur = false,
+    this.stagger = false,
+    this.staggerInitial = true,
+    this.entranceEpoch = 0,
+    this.waveOffset = 0,
   });
   final bool exploreBlur;
   final List<Drama> items;
@@ -176,15 +201,146 @@ class DramaSliverGrid extends StatefulWidget {
   final int? Function(Drama drama)? rankOf;
   final bool Function(Drama drama)? watchedOf;
   final bool autofocus;
-  final Set<Object>? entered;
   final bool showScore;
+  final bool stagger;
+  final bool staggerInitial;
+  final int entranceEpoch;
+  final int waveOffset;
 
   @override
   State<DramaSliverGrid> createState() => _DramaSliverGridState();
 }
 
-class _DramaSliverGridState extends State<DramaSliverGrid> {
+class _DramaSliverGridState extends State<DramaSliverGrid>
+    with SingleTickerProviderStateMixin {
   final _columns = GridColumnsRef();
+  AnimationController? _reveal;
+  StaggerSpec _spec = StaggerSpec.zero;
+  bool _animating = false;
+  int _batchStart = 0;
+  int _baseRow = 0;
+  int _batchWaveOffset = 0;
+  List<String> _ids = const [];
+  bool _initialized = false;
+
+  static List<String> _captureIds(List<Drama> items) => [
+    for (final item in items) item.id,
+  ];
+
+  static bool _sameIds(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _isAppended(List<String> previous, List<String> next) {
+    if (previous.isEmpty || next.length <= previous.length) return false;
+    for (var i = 0; i < previous.length; i++) {
+      if (previous[i] != next[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) {
+      if (_animating && Motion.reduced(context)) {
+        _stopReveal();
+      }
+      return;
+    }
+    _initialized = true;
+    _ids = _captureIds(widget.items);
+    if (widget.stagger && widget.staggerInitial && _ids.isNotEmpty) {
+      _startBatch(start: 0, waveOffset: widget.waveOffset);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant DramaSliverGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextIds = _captureIds(widget.items);
+    if (!widget.stagger || nextIds.isEmpty) {
+      _stopReveal();
+      _ids = nextIds;
+      return;
+    }
+    if (widget.entranceEpoch != oldWidget.entranceEpoch) {
+      _startBatch(
+        start: 0,
+        waveOffset: widget.waveOffset,
+        baseRow: _columns.topRow,
+      );
+      _ids = nextIds;
+      return;
+    }
+    if (_sameIds(_ids, nextIds)) return;
+    if (_isAppended(_ids, nextIds)) {
+      _startBatch(start: _ids.length, waveOffset: 0);
+    } else {
+      _startBatch(start: 0, waveOffset: _ids.isEmpty ? widget.waveOffset : 0);
+    }
+    _ids = nextIds;
+  }
+
+  void _startBatch({
+    required int start,
+    required int waveOffset,
+    int baseRow = 0,
+  }) {
+    _stopReveal();
+    final count = widget.items.length - start;
+    if (count <= 0) return;
+    final maxWave = math.min(7, math.max(0, count - 1) + waveOffset);
+    final spec = StaggerSpec.of(context, maxWave: maxWave);
+    if (spec.isZero) return;
+    _batchStart = start;
+    _baseRow = baseRow;
+    _batchWaveOffset = waveOffset;
+    _spec = spec;
+    _animating = true;
+    final controller = _reveal ??= (AnimationController(vsync: this)
+      ..addStatusListener((status) {
+        if (status != AnimationStatus.completed || !_animating) return;
+        _stopReveal();
+        if (mounted) setState(() {});
+      }));
+    controller.duration = spec.totalDuration;
+    unawaited(controller.forward(from: 0));
+  }
+
+  void _stopReveal() {
+    _animating = false;
+    _reveal?.stop();
+    _spec = StaggerSpec.zero;
+    _batchStart = 0;
+    _baseRow = 0;
+    _batchWaveOffset = 0;
+  }
+
+  int _waveFor(int index) {
+    final columns = math.max(1, _columns.value);
+    if (_batchStart == 0) {
+      final relRow = math.max(0, (index ~/ columns) - _baseRow);
+      return relRow + (index % columns) + _batchWaveOffset;
+    }
+    final baseRow = _batchStart ~/ columns;
+    final baseCol = _batchStart % columns;
+    final relRow = (index ~/ columns) - baseRow;
+    final col = index % columns;
+    return relRow <= 0 ? math.max(0, col - baseCol) : relRow + col;
+  }
+
+  @override
+  void dispose() {
+    _stopReveal();
+    _reveal?.dispose();
+    _reveal = null;
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => SliverGrid.builder(
@@ -196,7 +352,7 @@ class _DramaSliverGridState extends State<DramaSliverGrid> {
     itemBuilder: (context, index) {
       final drama = widget.items[index];
       final tile = Focus(
-        key: ValueKey(drama.id),
+        key: widget.stagger ? null : ValueKey(drama.id),
         canRequestFocus: false,
         skipTraversal: true,
         onKeyEvent: (_, event) =>
@@ -212,13 +368,13 @@ class _DramaSliverGridState extends State<DramaSliverGrid> {
           onMore: widget.onMore == null ? null : () => widget.onMore!(drama),
         ),
       );
-      final played = widget.entered;
-      if (played == null) return tile;
-      return EnterOnce(
+      if (!widget.stagger) return tile;
+      final progress = _animating && index >= _batchStart ? _reveal : null;
+      return StaggeredItem(
         key: ValueKey(drama.id),
-        id: drama.id,
-        played: played,
-        index: index,
+        progress: progress,
+        wave: progress == null ? 0 : _waveFor(index),
+        spec: _spec,
         child: tile,
       );
     },
@@ -227,7 +383,7 @@ class _DramaSliverGridState extends State<DramaSliverGrid> {
 
 class AutoLoadMore extends StatefulWidget {
   const AutoLoadMore({super.key, required this.feed, required this.child});
-  final DramaFeed feed;
+  final DramaFeed? feed;
   final Widget child;
 
   @override
@@ -240,25 +396,26 @@ class _AutoLoadMoreState extends State<AutoLoadMore> {
   @override
   void initState() {
     super.initState();
-    widget.feed.addListener(_feedChanged);
+    widget.feed?.addListener(_feedChanged);
   }
 
   @override
   void didUpdateWidget(covariant AutoLoadMore oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.feed == widget.feed) return;
-    oldWidget.feed.removeListener(_feedChanged);
-    widget.feed.addListener(_feedChanged);
+    oldWidget.feed?.removeListener(_feedChanged);
+    widget.feed?.addListener(_feedChanged);
   }
 
   @override
   void dispose() {
-    widget.feed.removeListener(_feedChanged);
+    widget.feed?.removeListener(_feedChanged);
     super.dispose();
   }
 
   void _feedChanged() {
-    if (!widget.feed.canLoadMore) return;
+    final feed = widget.feed;
+    if (feed == null || !feed.canLoadMore) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final scrollable = _scrollable;
       if (!mounted || scrollable == null || !scrollable.mounted) return;
@@ -274,7 +431,7 @@ class _AutoLoadMoreState extends State<AutoLoadMore> {
     if (depth != 0 || metrics.axis != Axis.vertical) return false;
     _scrollable = context;
     final feed = widget.feed;
-    if (metrics.extentAfter < 600 && feed.canLoadMore) {
+    if (feed != null && metrics.extentAfter < 600 && feed.canLoadMore) {
       WidgetsBinding.instance.addPostFrameCallback((_) => feed.loadMore());
     }
     return false;
@@ -343,7 +500,6 @@ class FeedFooter extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       FocusRing(
-                        radius: 999,
                         child: TextButton(
                           onPressed: feed.hasMore
                               ? feed.loadMore
@@ -364,8 +520,9 @@ class FeedFooter extends StatelessWidget {
 }
 
 class DramaGridSkeleton extends StatefulWidget {
-  const DramaGridSkeleton({super.key, required this.padding});
+  const DramaGridSkeleton({super.key, required this.padding, this.maxRows});
   final EdgeInsets padding;
+  final int? maxRows;
 
   @override
   State<DramaGridSkeleton> createState() => _DramaGridSkeletonState();
@@ -413,24 +570,33 @@ class _DramaGridSkeletonState extends State<DramaGridSkeleton>
             context,
             dramaTileWidth(context, width),
           );
-          final rows = constraints.hasBoundedHeight
-              ? ((constraints.maxHeight - padding.vertical) /
-                        (extent + runSpacing))
-                    .ceil()
-                    .clamp(1, 12)
-              : 4;
+          final rows =
+              widget.maxRows ??
+              (constraints.hasBoundedHeight
+                  ? ((constraints.maxHeight - padding.vertical) /
+                            (extent + runSpacing))
+                        .ceil()
+                        .clamp(1, 12)
+                  : 4);
           final fill = Theme.of(context).colorScheme.surfaceContainerHighest;
-          return FadeTransition(
-            opacity: _opacity,
-            child: GridView.builder(
-              primary: false,
-              physics: const NeverScrollableScrollPhysics(),
-              padding: padding,
-              gridDelegate: dramaGridDelegate(context, width),
-              itemCount: rows * columns,
-              itemBuilder: (context, _) => _SkeletonTile(fill: fill),
-            ),
+          final grid = GridView.builder(
+            primary: false,
+            physics: const NeverScrollableScrollPhysics(),
+            padding: padding,
+            gridDelegate: dramaGridDelegate(context, width),
+            itemCount: rows * columns,
+            itemBuilder: (context, _) => _SkeletonTile(fill: fill),
           );
+          final content = widget.maxRows == null
+              ? grid
+              : SizedBox(
+                  height:
+                      rows * extent +
+                      math.max(0, rows - 1) * runSpacing +
+                      padding.vertical,
+                  child: grid,
+                );
+          return FadeTransition(opacity: _opacity, child: content);
         },
       ),
     ),
@@ -456,10 +622,7 @@ class _SkeletonTile extends StatelessWidget {
           widthFactor: width,
           heightFactor: .7,
           child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: fill,
-              borderRadius: BorderRadius.circular(4),
-            ),
+            decoration: ShapeDecoration(color: fill, shape: smoothShape(4)),
           ),
         ),
       ),
@@ -470,9 +633,9 @@ class _SkeletonTile extends StatelessWidget {
         AspectRatio(
           aspectRatio: 2 / 3,
           child: DecoratedBox(
-            decoration: BoxDecoration(
+            decoration: ShapeDecoration(
               color: fill,
-              borderRadius: BorderRadius.circular(12),
+              shape: smoothShape(AppRadius.item),
             ),
           ),
         ),

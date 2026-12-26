@@ -14,7 +14,9 @@ import '../../playback_session.dart';
 import '../../source_account.dart';
 import '../app_scope.dart';
 import '../settings/source_account_view.dart';
+import '../theme/app_theme.dart';
 import '../theme/motion.dart';
+import '../widgets/choice_panel.dart';
 import '../widgets/contained_slider.dart';
 import '../widgets/motion/motion_widgets.dart';
 import 'cast_page.dart';
@@ -67,10 +69,10 @@ class PlayerSurface extends StatefulWidget {
   final ValueChanged<String> onSay;
 
   @override
-  State<PlayerSurface> createState() => _PlayerSurfaceState();
+  State<PlayerSurface> createState() => PlayerSurfaceState();
 }
 
-class _PlayerSurfaceState extends State<PlayerSurface> {
+class PlayerSurfaceState extends State<PlayerSurface> {
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   final _links = {for (final popup in _Popup.values) popup: LayerLink()};
   Timer? _hideTimer;
@@ -87,9 +89,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   int _streakTaps = 0;
   bool _holding = false;
   bool _visible = true;
+  bool _desktopPaused = false;
   bool _overBar = false;
+  bool _moreOpen = false;
   bool _pointer = false;
   _Popup? _popup;
+  bool _hoverPopup = false;
   double? _seekValue;
   double? _seekTarget;
   Timer? _seekTimer;
@@ -102,6 +107,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     _seekTimer?.cancel();
     _seekTarget = null;
     _seekValue = null;
+    if (_desktopPaused) _scheduleHide();
   }
 
   @override
@@ -123,6 +129,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       _session.skipNotice.addListener(_onSkipNotice);
       _bind();
       WidgetsBinding.instance.addPostFrameCallback((_) => _onSkipNotice());
+    } else if (oldWidget.touch != widget.touch) {
+      _bind();
     }
   }
 
@@ -133,6 +141,14 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   }
 
   void _bind() {
+    final paused = !widget.touch && _session.ready && _session.paused;
+    if (paused != _desktopPaused) {
+      _desktopPaused = paused;
+      if (paused) {
+        _visible = true;
+        _scheduleHide();
+      }
+    }
     final player = _session.player;
     if (identical(player, _bound)) return;
     _bound = player;
@@ -184,7 +200,10 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
 
   bool get _controlsVisible =>
       !_session.locked &&
-      (_visible || _session.paused || _session.stalled || !_session.ready);
+      (_visible ||
+          (widget.touch && _session.paused) ||
+          _session.stalled ||
+          !_session.ready);
 
   bool get _lockable => widget.touch && widget.fullscreen && !desktopPlatform;
 
@@ -208,14 +227,17 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
 
   void _scheduleHide() {
     _hideTimer?.cancel();
-    _hideTimer = Timer(Duration(milliseconds: widget.touch ? 3000 : 500), () {
+    final delay = _desktopPaused
+        ? const Duration(seconds: 2)
+        : Duration(milliseconds: widget.touch ? 3000 : 500);
+    _hideTimer = Timer(delay, () {
+      if (!mounted) return;
       final state = _session.player.state;
-      if (!mounted ||
-          _overBar ||
+      if (_moreOpen ||
           _popup != null ||
           _seekValue != null ||
-          !state.playing ||
-          state.buffering ||
+          (!_desktopPaused &&
+              (_overBar || !state.playing || state.buffering)) ||
           _session.boosting) {
         return;
       }
@@ -224,6 +246,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   }
 
   void _movePointer() {
+    if (_desktopPaused && !_overBar) _show();
     if (!_pointer) setState(() => _pointer = true);
     _pointerTimer?.cancel();
     _pointerTimer = Timer(const Duration(seconds: 1), () {
@@ -237,15 +260,28 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     _scheduleHide();
   }
 
-  void _open(_Popup popup) {
+  void _open(_Popup popup, {bool hover = false}) {
+    if (_moreOpen) return;
     _closeTimer?.cancel();
-    if (_popup != popup) setState(() => _popup = popup);
+    if (_popup != popup) {
+      setState(() {
+        _popup = popup;
+        _hoverPopup = hover;
+      });
+    }
     _show();
   }
 
-  void _closeLater() {
+  void _closeLater(_Popup popup) {
+    if (_popup != popup || (widget.touch && !_hoverPopup)) return;
     _closeTimer?.cancel();
     _closeTimer = Timer(const Duration(milliseconds: 200), _close);
+  }
+
+  bool dismissPopup() {
+    if (_popup == null) return false;
+    _close();
+    return true;
   }
 
   void _close() {
@@ -291,17 +327,18 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   }
 
   void _wheel(PointerSignalEvent event) {
-    if (_overBar || _popup != null) return;
+    if (_overBar || _popup != null || _moreOpen) return;
     widget.onWheel?.call(event);
   }
 
   void _pointerDown(PointerDownEvent event) {
-    if (_overBar || _popup != null) return;
+    if (_overBar || _popup != null || _moreOpen) return;
     widget.onPointerDown?.call(event);
   }
 
   void _desktopPointerDown(PointerDownEvent event) {
     _pointerDown(event);
+    if (dismissPopup()) return;
     if (event.buttons == kPrimaryMouseButton) {
       _primaryPointer = event.pointer;
       _primaryDown = event.position;
@@ -547,7 +584,9 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                 null => null,
               },
             ),
-            _pausedMark(_session.ready && _session.paused),
+            _pausedMark(
+              _session.ready && _session.paused && (widget.touch || !visible),
+            ),
             FadePresence(
               scaleFrom: .9,
               child: _streak != 0 ? _streakBadge() : null,
@@ -559,8 +598,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                   excluding: !visible,
                   child: AnimatedOpacity(
                     opacity: visible ? 1 : 0,
-                    duration: state.playing
-                        ? const Duration(milliseconds: 180)
+                    duration: state.playing || _desktopPaused
+                        ? Motion.of(context, const Duration(milliseconds: 180))
                         : Duration.zero,
                     child: Listener(
                       onPointerDown: widget.touch
@@ -587,31 +626,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                 },
               ),
             ),
-            if (popup != null && widget.touch)
+            if (popup != null && widget.touch && !_hoverPopup)
               GestureDetector(behavior: HitTestBehavior.opaque, onTap: _close),
-            if (popup != null)
-              Positioned(
-                left: 0,
-                top: 0,
-                child: CompositedTransformFollower(
-                  link: _links[popup]!,
-                  showWhenUnlinked: false,
-                  targetAnchor: popup == _Popup.skip
-                      ? Alignment.topRight
-                      : Alignment.topCenter,
-                  followerAnchor: popup == _Popup.skip
-                      ? Alignment.bottomRight
-                      : Alignment.bottomCenter,
-                  offset: const Offset(0, -6),
-                  child: MouseRegion(
-                    onEnter: (_) => _closeTimer?.cancel(),
-                    onExit: (_) => _closeLater(),
-                    child: _PopupEnter(
-                      key: ValueKey(popup),
-                      child: _popupBody(context, popup),
-                    ),
-                  ),
-                ),
+            for (final anchor in _Popup.values)
+              Positioned.fill(
+                key: ValueKey(anchor),
+                child: _popupLayer(context, anchor, popup == anchor),
               ),
             _hint(),
             if (_session.saveWarning case final warning?) _saveWarning(warning),
@@ -897,7 +917,27 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final speed = '${_session.speed}x';
-    var room = width - _iconSlot * 4 - 8 - _textWidth(clockSample, clockStyle);
+    final desktop = !widget.touch;
+    final speedWidth = _textSlot(speed, bold: true);
+    final qualityLabel = _session.formatQualityLabel(compact: desktop);
+    final qualityWidth = _textSlot(qualityLabel);
+    final canWide = desktop && !widget.fullscreen && widget.onWide != null;
+    final hasBackground = MediaControls.backgroundToggleSupported;
+    final hasMini = widget.onMiniWindow != null;
+    final clockWidth = _textWidth(clockSample, clockStyle);
+    final baseWidth = _iconSlot * (desktop ? 5 : 4) + 8;
+    final extrasWidth =
+        speedWidth +
+        qualityWidth +
+        (canWide ? _iconSlot : 0) +
+        (_session.danmakuSupported ? _iconSlot * 2 + 4 : 0) +
+        (_session.audio ? 0 : _iconSlot) +
+        _iconSlot * 2 +
+        (hasMini ? _iconSlot : 0) +
+        (hasBackground ? _iconSlot : 0) +
+        (castSupported ? _iconSlot : 0);
+    final more = desktop && width < baseWidth + clockWidth + extrasWidth;
+    var room = width - baseWidth - clockWidth - (more ? _iconSlot : 0);
     bool fits(double slot) {
       if (room < slot) {
         room = 0;
@@ -907,23 +947,42 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       return true;
     }
 
-    final showSpeed = fits(_textSlot(speed, bold: true));
-    final showQuality = fits(_textSlot(_session.qualityLabel));
-    final showWide =
-        !widget.touch &&
-        !widget.fullscreen &&
-        widget.onWide != null &&
-        fits(_iconSlot);
+    final showDesktopMini = desktop && hasMini && fits(_iconSlot);
+    final showSpeed = fits(speedWidth);
+    final showQuality = fits(qualityWidth);
+    final showWide = canWide && fits(_iconSlot);
     final showDanmaku = _session.danmakuSupported && fits(_iconSlot + 4);
-    final showVolume = !widget.touch && fits(_iconSlot);
     final showDanmakuSettings = showDanmaku && fits(_iconSlot);
     final showFit = !_session.audio && fits(_iconSlot);
     final showSkip = fits(_iconSlot);
-    final showMiniWindow = widget.onMiniWindow != null && fits(_iconSlot);
+    final showMiniWindow = desktop
+        ? showDesktopMini
+        : hasMini && fits(_iconSlot);
     final showSleep = fits(_iconSlot);
-    final showBackground =
-        MediaControls.backgroundToggleSupported && fits(_iconSlot);
+    final showBackground = hasBackground && fits(_iconSlot);
     final showCast = castSupported && fits(_iconSlot);
+    final danmakuLabel = _session.danmakuEnabled ? tr('关闭弹幕') : tr('打开弹幕');
+    final backgroundLabel = _session.backgroundPlayback
+        ? tr('关闭后台播放')
+        : tr('开启后台播放');
+    final wideLabel = widget.wide ? tr('退出宽屏') : tr('宽屏');
+    final fitLabel = tr('画面比例 · {0}', [_session.videoFit.label]);
+    final skipLabel = tr('跳过片头片尾 · {0}', [
+      skipRangeSummary(_session.skipRange),
+    ]);
+    void toggleDanmaku() => unawaited(_change(_session.toggleDanmaku));
+    void toggleBackground() => unawaited(
+      _change(() async {
+        final next = !_session.backgroundPlayback;
+        await _session.setBackgroundPlayback(next);
+        widget.onSay(next ? tr('已开启后台播放') : tr('已关闭后台播放'));
+      }),
+    );
+    void cast() {
+      _close();
+      unawaited(startCast(context, _session));
+    }
+
     return Row(
       children: [
         _icon(
@@ -945,21 +1004,29 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
           _session.hasNext ? () => unawaited(_session.next()) : null,
         ),
         const SizedBox(width: 8),
-        PlaybackProgressBuilder(
-          player: _session.player,
-          active: visible,
-          listenBuffer: false,
-          builder: (context) {
-            final current = _session.player.state;
-            final position = _seekValue != null
-                ? Duration(milliseconds: _seekValue!.round())
-                : current.position;
-            return Text(
-              '${formatClock(position)} / ${formatClock(current.duration)}',
-              maxLines: 1,
-              style: clockStyle,
-            );
-          },
+        ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: (width - baseWidth - (more ? _iconSlot : 0)).clamp(
+              0.0,
+              double.infinity,
+            ),
+          ),
+          child: PlaybackProgressBuilder(
+            player: _session.player,
+            active: visible,
+            listenBuffer: false,
+            builder: (context) {
+              final current = _session.player.state;
+              final position = _seekValue != null
+                  ? Duration(milliseconds: _seekValue!.round())
+                  : current.position;
+              return Text(
+                '${formatClock(position)} / ${formatClock(current.duration)}',
+                maxLines: 1,
+                style: clockStyle,
+              );
+            },
+          ),
         ),
         if (showDanmaku) ...[
           const SizedBox(width: 4),
@@ -967,8 +1034,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
             _session.danmakuEnabled
                 ? Icons.subtitles_rounded
                 : Icons.subtitles_off_rounded,
-            _session.danmakuEnabled ? tr('关闭弹幕') : tr('打开弹幕'),
-            () => _change(_session.toggleDanmaku),
+            danmakuLabel,
+            toggleDanmaku,
             color: _session.danmakuEnabled ? colors.primary : null,
             animated: true,
           ),
@@ -984,7 +1051,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
           _popupTarget(
             _Popup.quality,
             _text(
-              _session.qualityLabel,
+              qualityLabel,
               tr('清晰度'),
               ready && !_session.local ? () => _open(_Popup.quality) : null,
             ),
@@ -1004,7 +1071,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
             _Popup.fit,
             _icon(
               Icons.aspect_ratio_rounded,
-              tr('画面比例 · {0}', [_session.videoFit.label]),
+              fitLabel,
               () => _open(_Popup.fit),
               color: _session.videoFit == VideoFit.auto ? null : colors.primary,
             ),
@@ -1014,7 +1081,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
             _Popup.skip,
             _icon(
               Icons.double_arrow_rounded,
-              tr('跳过片头片尾 · {0}', [skipRangeSummary(_session.skipRange)]),
+              skipLabel,
               () => _open(_Popup.skip),
               color: _session.skipRange.enabled ? colors.primary : null,
             ),
@@ -1035,18 +1102,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
             _session.backgroundPlayback
                 ? Icons.headphones_rounded
                 : Icons.headphones_outlined,
-            _session.backgroundPlayback ? tr('关闭后台播放') : tr('开启后台播放'),
-            () => unawaited(
-              _change(() async {
-                final next = !_session.backgroundPlayback;
-                await _session.setBackgroundPlayback(next);
-                widget.onSay(next ? tr('已开启后台播放') : tr('已关闭后台播放'));
-              }),
-            ),
+            backgroundLabel,
+            toggleBackground,
             color: _session.backgroundPlayback ? colors.primary : null,
             animated: true,
           ),
-        if (showVolume)
+        if (desktop)
           _popupTarget(
             _Popup.volume,
             _icon(
@@ -1064,15 +1125,45 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
             tr('画中画'),
             widget.onMiniWindow,
           ),
-        if (showCast)
-          _icon(Icons.cast_rounded, tr('投屏'), () {
-            _close();
-            unawaited(startCast(context, _session));
-          }),
+        if (showCast) _icon(Icons.cast_rounded, tr('投屏'), cast),
+        if (more)
+          _moreButton([
+            if (!showQuality)
+              (
+                tr('清晰度'),
+                ready && !_session.local ? () => _open(_Popup.quality) : null,
+                _Popup.quality,
+              ),
+            if (!showSpeed)
+              (
+                tr('倍速'),
+                ready ? () => _open(_Popup.speed) : null,
+                _Popup.speed,
+              ),
+            if (!showDanmaku && _session.danmakuSupported)
+              (danmakuLabel, toggleDanmaku, null),
+            if (!showDanmakuSettings && _session.danmakuSupported)
+              (tr('弹幕设置'), _openDanmakuSettings, null),
+            if (!showFit && !_session.audio)
+              (fitLabel, () => _open(_Popup.fit), _Popup.fit),
+            if (!showSkip) (skipLabel, () => _open(_Popup.skip), _Popup.skip),
+            if (!showSleep)
+              (
+                sleepTimerLabel(_session),
+                () => _open(_Popup.sleep),
+                _Popup.sleep,
+              ),
+            if (!showBackground && hasBackground)
+              (backgroundLabel, toggleBackground, null),
+            if (!showMiniWindow && hasMini)
+              (tr('画中画'), widget.onMiniWindow, null),
+            if (!showCast && castSupported) (tr('投屏'), cast, null),
+            if (!showWide && canWide) (wideLabel, widget.onWide, null),
+          ]),
         if (showWide)
           _icon(
             Icons.width_wide_rounded,
-            widget.wide ? tr('退出宽屏') : tr('宽屏'),
+            wideLabel,
             widget.onWide,
             color: widget.wide ? colors.primary : null,
           ),
@@ -1088,13 +1179,72 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     );
   }
 
+  Widget _moreButton(List<(String, VoidCallback?, _Popup?)> actions) {
+    Widget button = Builder(
+      builder: (context) => _icon(Icons.more_horiz_rounded, tr('更多'), () async {
+        _moreOpen = true;
+        _close();
+        final action = await showAnchoredPanel<VoidCallback>(
+          context: context,
+          width: 256,
+          theme: playerTheme(context),
+          menu: true,
+          builder: (_) => SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (label, action, popup) in actions)
+                  PopupMenuItem<VoidCallback>(
+                    value: action,
+                    enabled: action != null,
+                    height: 38,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: const TextStyle(fontSize: 14),
+                          ),
+                        ),
+                        if (popup != null)
+                          const Icon(Icons.chevron_right_rounded, size: 17),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+        if (!mounted) return;
+        _moreOpen = false;
+        widget.onSurface();
+        _scheduleHide();
+        if (context.mounted) action?.call();
+      }),
+    );
+    for (final (_, _, popup) in actions) {
+      if (popup != null) {
+        button = CompositedTransformTarget(link: _links[popup]!, child: button);
+      }
+    }
+    return button;
+  }
+
   Widget _popupTarget(_Popup popup, Widget child) {
     final enabled = popup != _Popup.quality || !_session.local;
     return CompositedTransformTarget(
       link: _links[popup]!,
       child: MouseRegion(
-        onEnter: enabled && _session.ready ? (_) => _open(popup) : null,
-        onExit: (_) => _closeLater(),
+        onEnter: enabled && _session.ready
+            ? (event) {
+                if (event.kind == PointerDeviceKind.mouse) {
+                  _open(popup, hover: true);
+                }
+              }
+            : null,
+        onExit: (_) => _closeLater(popup),
         child: child,
       ),
     );
@@ -1110,6 +1260,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     bool animated = false,
   }) {
     final button = IconButton(
+      tooltip: widget.touch ? null : label,
       onPressed: onPressed,
       icon: animated
           ? ToggleIconSwitcher(child: Icon(icon, key: ValueKey(icon)))
@@ -1119,13 +1270,16 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       disabledColor: Colors.white.withValues(alpha: .36),
       style: IconButton.styleFrom(
         fixedSize: Size.square(size),
-        overlayColor: Colors.transparent,
+        overlayColor: widget.touch ? Colors.transparent : Colors.white,
+        splashFactory: widget.touch ? null : NoSplash.splashFactory,
       ),
     );
     return Semantics(
       label: label,
       button: true,
       excludeSemantics: true,
+      onTap: onPressed,
+      enabled: onPressed != null,
       child: widget.touch
           ? button
           : _HoverScale(enabled: onPressed != null, child: button),
@@ -1145,7 +1299,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         foregroundColor: Colors.white,
         disabledForegroundColor: Colors.white.withValues(alpha: .6),
-        overlayColor: Colors.transparent,
+        overlayColor: widget.touch ? Colors.transparent : Colors.white,
+        splashFactory: widget.touch ? null : NoSplash.splashFactory,
         textStyle: _textButtonStyle(bold),
       ),
       child: Text(text),
@@ -1156,6 +1311,44 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       child: widget.touch
           ? button
           : _HoverScale(enabled: onPressed != null, child: button),
+    );
+  }
+
+  Widget _popupLayer(BuildContext context, _Popup anchor, bool active) {
+    final right =
+        anchor == _Popup.skip || (!widget.touch && anchor != _Popup.volume);
+    return LayoutBuilder(
+      builder: (context, constraints) => Align(
+        alignment: Alignment.topLeft,
+        child: CompositedTransformFollower(
+          link: _links[anchor]!,
+          showWhenUnlinked: false,
+          targetAnchor: right ? Alignment.topRight : Alignment.topCenter,
+          followerAnchor: right
+              ? Alignment.bottomRight
+              : Alignment.bottomCenter,
+          offset: const Offset(0, -6),
+          child: FadePresence(
+            scaleFrom: .92,
+            alignment: Alignment.bottomCenter,
+            child: !active
+                ? null
+                : MouseRegion(
+                    onEnter: (_) => _closeTimer?.cancel(),
+                    onExit: (_) => _closeLater(anchor),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: (constraints.maxHeight - 74).clamp(
+                          0.0,
+                          double.infinity,
+                        ),
+                      ),
+                      child: _popupBody(context, anchor),
+                    ),
+                  ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1199,51 +1392,53 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   spacing: 8,
                   children: [
-                    Row(
-                      spacing: 6,
-                      children: [
-                        const Icon(
-                          Icons.double_arrow_rounded,
-                          size: 16,
-                          color: Colors.white,
-                        ),
-                        Expanded(
-                          child: Text(
-                            tr('跳过片头片尾'),
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
+                    if (widget.touch)
+                      Row(
+                        spacing: 6,
+                        children: [
+                          const Icon(
+                            Icons.double_arrow_rounded,
+                            size: 16,
+                            color: Colors.white,
                           ),
-                        ),
-                        if (_session.skipRange.enabled)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: dark.colorScheme.primary.withValues(
-                                alpha: .2,
-                              ),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
+                          Expanded(
                             child: Text(
-                              tr('已开启'),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: dark.colorScheme.primary,
+                              tr('跳过片头片尾'),
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
                               ),
                             ),
                           ),
-                      ],
-                    ),
+                          if (_session.skipRange.enabled)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: dark.colorScheme.primary.withValues(
+                                  alpha: .2,
+                                ),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                tr('已开启'),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: dark.colorScheme.primary,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     SkipSettingsPanel(
                       session: _session,
                       onFailure: _saveFailed,
                       overlay: true,
+                      desktopMenu: !widget.touch,
                       onFeedback: widget.onSay,
                     ),
                   ],
@@ -1264,7 +1459,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     };
     return Material(
       color: const Color(0xE0141414),
-      borderRadius: BorderRadius.circular(12),
+      shape: smoothShape(12),
       child: Padding(padding: const EdgeInsets.all(6), child: body),
     );
   }
@@ -1276,34 +1471,39 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     required void Function(T) onSelected,
   }) {
     final colors = Theme.of(context).colorScheme;
-    return IntrinsicWidth(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final value in values)
-            InkWell(
-              borderRadius: BorderRadius.circular(8),
-              hoverColor: Colors.white.withValues(alpha: .14),
-              onTap: () => onSelected(value),
-              child: Container(
-                height: 36,
-                constraints: const BoxConstraints(minWidth: 72),
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                alignment: Alignment.center,
-                child: Text(
-                  label(value),
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: value == selected
-                        ? FontWeight.w700
-                        : FontWeight.w500,
-                    color: value == selected ? colors.primary : Colors.white,
+    return SingleChildScrollView(
+      primary: false,
+      child: IntrinsicWidth(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final value in values)
+              InkWell(
+                customBorder: smoothShape(8),
+                hoverColor: Colors.white.withValues(alpha: .14),
+                onTap: () => onSelected(value),
+                child: Container(
+                  constraints: const BoxConstraints(
+                    minWidth: 72,
+                    minHeight: 36,
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  alignment: Alignment.center,
+                  child: Text(
+                    label(value),
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: value == selected
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: value == selected ? colors.primary : Colors.white,
+                    ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1379,11 +1579,11 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                             horizontal: 16,
                             vertical: 10,
                           ),
-                    decoration: BoxDecoration(
+                    decoration: ShapeDecoration(
                       color: Colors.black.withValues(
                         alpha: boosting ? .6 : .72,
                       ),
-                      borderRadius: BorderRadius.circular(boosting ? 10 : 12),
+                      shape: smoothShape(boosting ? 10 : 12),
                     ),
                     child: Text(
                       text,
@@ -1408,7 +1608,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       alignment: Alignment.topCenter,
       child: Material(
         color: const Color(0xE6322424),
-        borderRadius: BorderRadius.circular(10),
+        shape: smoothShape(10),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
           child: Row(
@@ -1666,35 +1866,9 @@ class _HoverScaleState extends State<_HoverScale> {
     onEnter: (_) => setState(() => _hovered = true),
     onExit: (_) => setState(() => _hovered = false),
     child: AnimatedScale(
-      scale: _hovered && widget.enabled ? 1.15 : 1,
-      duration: const Duration(milliseconds: 120),
+      scale: _hovered && widget.enabled ? 1.06 : 1,
+      duration: Motion.of(context, const Duration(milliseconds: 120)),
       child: widget.child,
     ),
   );
-}
-
-class _PopupEnter extends StatelessWidget {
-  const _PopupEnter({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final duration = Motion.of(context, Motion.short);
-    if (duration == Duration.zero) return child;
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: duration,
-      curve: Motion.enter,
-      builder: (context, t, child) => Opacity(
-        opacity: t,
-        child: Transform.scale(
-          scale: .9 + .1 * t,
-          alignment: Alignment.bottomCenter,
-          child: child,
-        ),
-      ),
-      child: child,
-    );
-  }
 }
