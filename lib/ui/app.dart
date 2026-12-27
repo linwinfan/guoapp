@@ -27,6 +27,7 @@ import 'theme/motion.dart';
 import 'theme/system_color.dart';
 import 'users/unlock_page.dart';
 import 'widgets/focus_ring.dart';
+import 'widgets/frame_refresh.dart';
 
 class DuanjuApp extends StatefulWidget {
   const DuanjuApp({
@@ -87,6 +88,9 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(DuanjuApp oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository) {
+      oldWidget.repository.bundledUpdates.dispose();
+    }
     if (oldWidget.store != widget.store) {
       _webDavSync?.dispose();
       _webDavSync = widget.store == null
@@ -97,6 +101,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    widget.repository.bundledUpdates.dispose();
     _backgroundPlayback.dispose();
     _webDavSync?.dispose();
     FocusManager.instance
@@ -112,6 +117,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     _backgroundPlayback.syncAppLifecycle(state);
     if (state == AppLifecycleState.resumed) {
       _loadSystemColor();
+      widget.repository.bundledUpdates.onResumed();
       _webDavSync?.onResumed();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
@@ -356,9 +362,11 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     if (applyLanguage(language)) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _rebuildAll());
     }
-    if (store != null && language != _syncedLanguage) {
-      _syncedLanguage = language;
-      unawaited(BackgroundDownloads.syncLanguage(language));
+    final effectiveLanguage = appLocale.languageCode;
+    if (store != null && effectiveLanguage != _syncedLanguage) {
+      _syncedLanguage = effectiveLanguage;
+      unawaited(AppDevice.syncLanguage());
+      unawaited(BackgroundDownloads.syncLanguage(effectiveLanguage));
     }
     if (store != null) {
       final incognito = (
@@ -509,7 +517,10 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                         child: FocusOutlineLayer(
                           child: FocusTraversalGroup(
                             policy: _traversalPolicy,
-                            child: child!,
+                            child: FrameRefresh(
+                              enabled: store?.frameKeepAlive ?? false,
+                              child: child!,
+                            ),
                           ),
                         ),
                       );

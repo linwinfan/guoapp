@@ -10,7 +10,9 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import 'app_language.dart';
+import 'native_messages.dart';
 import 'models.dart';
+import 'module_updates.dart';
 import 'danmaku_models.dart';
 import 'background_downloads.dart';
 import 'local_store.dart';
@@ -172,23 +174,29 @@ abstract final class _NativeWorkers {
 }
 
 class AppFailure implements Exception {
-  AppFailure(this.message, {this.code = '', this.retryAt});
+  AppFailure(this.rawMessage, {this.code = '', this.retryAt}) : _native = false;
 
-  factory AppFailure.fromNative(Map<String, dynamic> response) {
-    final retryAt = response['retryAt'];
-    return AppFailure(
-      response['error'] as String? ?? tr('读取失败，请重试'),
-      code: response['code'] as String? ?? '',
-      retryAt: retryAt is String ? DateTime.tryParse(retryAt) : null,
-    );
-  }
+  AppFailure.fromNative(Map<String, dynamic> response)
+    : _native = true,
+      rawMessage = response['error'] as String? ?? tr('读取失败，请重试'),
+      code = response['code'] as String? ?? '',
+      retryAt = switch (response['retryAt']) {
+        String value => DateTime.tryParse(value),
+        _ => null,
+      };
 
   final DateTime? retryAt;
-  final String message;
+  final String rawMessage;
+  final bool _native;
   final String code;
+  String get message =>
+      _native ? localizeNativeMessage(rawMessage) : rawMessage;
   @override
   String toString() => message;
 }
+
+String rawFailureMessage(Object failure) =>
+    failure is AppFailure ? failure.rawMessage : failure.toString();
 
 class CoverAsset {
   const CoverAsset.file(this.path) : bytes = null;
@@ -229,6 +237,7 @@ abstract class AppRepository {
     Episode episode, {
     int quality = 0,
     bool online = false,
+    bool queueManaged = false,
   }) async => null;
   Future<List<CastDevice>> castDevices() async =>
       throw AppFailure(tr('当前环境不支持投屏'));
@@ -288,7 +297,8 @@ abstract class AppRepository {
       throw AppFailure(tr('当前环境不支持安装模块'));
   Future<void> uninstallModule(String id) async =>
       throw AppFailure(tr('当前环境不支持卸载模块'));
-  Future<bool> updateBundledModules() async => false;
+  late final bundledUpdates = BundledUpdateScheduler(updateBundledModules);
+  Future<List<BundledUpdate>> updateBundledModules() async => const [];
   Map<String, int> missingSourceDownloads() => const {};
   Future<List<String>> suggestions(String source, String query) async =>
       const [];
@@ -481,9 +491,11 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
     bool online = false,
+    bool queueManaged = false,
   }) async => PlaybackPlan.fromJson(
     await _read('preload', {
       'action': 'preload',
+      if (queueManaged) 'queueManaged': true,
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,
@@ -984,12 +996,12 @@ class NativeRepository extends AppRepository {
       );
 
   bool _guestCaptchaFailure(Object failure) {
-    final message = '$failure';
+    final message = rawFailureMessage(failure);
     return message.contains('安全验证') || message.contains('验证码');
   }
 
   bool _guestAccountExists(Object failure) {
-    final message = '$failure';
+    final message = rawFailureMessage(failure);
     return message.contains('已存在') ||
         message.contains('已注册') ||
         message.contains('重复') ||
@@ -1256,13 +1268,26 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<bool> updateBundledModules() async {
+  Future<List<BundledUpdate>> updateBundledModules() async {
     final result = await _call({'action': 'updateBundledModules'});
-    if (result['updated'] == true) {
-      _installSources(result['sources']);
-      return true;
+    if (result['updated'] == true) _installSources(result['sources']);
+    if (result['items'] case final List items) {
+      return [
+        for (final row in items)
+          BundledUpdate(
+            row['id'] as String,
+            row['status'] as String,
+            row['version'] as String? ?? '',
+          ),
+      ];
     }
-    return false;
+    return [
+      BundledUpdate(
+        result['id'] as String? ?? '',
+        result['updated'] == true ? 'updated' : 'unknown',
+        result['version'] as String? ?? '',
+      ),
+    ];
   }
 
   @override
@@ -1332,10 +1357,10 @@ class NativeRepository extends AppRepository {
     _initialized = true;
     _installSources(build['sources']);
     if (!background) {
-      unawaited(BackgroundDownloads.prepare());
-      SystemProxyMonitor.start((value) async {
+      await SystemProxyMonitor.start((value) async {
         await _call({'action': 'updateSystemProxy', 'systemProxy': value});
       });
+      unawaited(BackgroundDownloads.prepare());
     }
   }
 
@@ -1585,9 +1610,7 @@ class NativeRepository extends AppRepository {
         result['fingerprint'] as String? ?? '',
         jobs
             .whereType<Map>()
-            .map(
-              (value) => DownloadJob.fromJson(Map<String, dynamic>.from(value)),
-            )
+            .map((value) => DownloadJob.fromJson(_stringMap(value)))
             .toList(),
       );
     }

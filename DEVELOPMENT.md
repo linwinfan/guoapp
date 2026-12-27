@@ -56,15 +56,21 @@ go test -race ./...
 
 Flutter 测试一律带 `DISABLE_REMOTE_IMAGES=true`，避免加载站源图片。测试只覆盖数据兼容、权限和逻辑层，界面改动不写测试；公共假仓库在 `test/support/`。
 
+离线性能对比的运行方法见 [benchmark/README.md](benchmark/README.md)。
+
 ## 架构
 
 Flutter 界面 + Go 原生核心。站源请求、解析、签名、缓存、下载调度和播放代理都在 Go 里完成，Dart 只负责界面、播放器和本地用户数据。
 
-- **FFI**：`native/bridge` 以 `-buildmode=c-shared` 只导出 `DuanjuRequest(json) -> json` 与 `DuanjuFree`。`lib/core_bridge.dart` 的 `NativeRepository` 把每次调用编码成 `{"action": ...}`，在 `Isolate.run` 中调用；Go 侧在 `native/core/app_runtime.go` 的 `NativeRequest` 里按 action 分派。新增能力两端都要改。Android 与 Windows 动态加载（`libduanju_core.so` / `duanju_core.dll`）；iOS 与 macOS 改成 `-buildmode=c-archive` 静态库（`ios/DuanjuCore`、`macos/DuanjuCore`）链进主程序，Dart 侧用 `DynamicLibrary.process()` 查符号，避免 dylib 的签名与库校验问题。
+- **FFI**：`native/bridge` 以 `-buildmode=c-shared` 只导出 `DuanjuRequest(json) -> json` 与 `DuanjuFree`。`lib/core_bridge.dart` 的 `NativeRepository` 把每次调用编码成 `{"action": ...}`，由 `_NativeWorkers` 在工作 isolate 中调用并解析 JSON，最多保留 8 个空闲工作实例；Go 侧在 `native/core/app_runtime.go` 的 `NativeRequest` 里按 action 分派。新增能力两端都要改。Android 与 Windows 动态加载（`libduanju_core.so` / `duanju_core.dll`）；iOS 与 macOS 改成 `-buildmode=c-archive` 静态库（`ios/DuanjuCore`、`macos/DuanjuCore`）链进主程序，Dart 侧用 `DynamicLibrary.process()` 查符号，避免 dylib 的签名与库校验问题。
 - **Go 核心**：`native/core` 是运行时。站源模块由 `module_loader.go` 读取清单并注册，`module_script.go` 用 [goja](https://github.com/dop251/goja) 执行并适配成内部的 `Provider` 接口。`app_*.go` 运行时与业务（目录缓存、下载、弹幕、存储、设置），`network_*.go` HTTP 客户端、DNS、CDN、限流。`app_stream.go` 在本机起播放代理，重写 HLS playlist、透传 Range，并处理带密钥的媒体。
 - **Flutter**：界面在 `lib/ui/`（按页面分子目录，入口 `lib/main.dart` → `lib/ui/app.dart`），逻辑层平铺在 `lib/`，状态管理只用 ChangeNotifier。
 - **播放与下载**：播放器用 [media_kit](https://github.com/media-kit/media-kit) / libmpv；每集下载完由 [FFmpegKit min-gpl](https://github.com/sk3llo/ffmpeg_kit_flutter)（含 GPL 媒体组件）转成单个 mp4，只换封装、不重新编码，不参与正常播放。
 - **本地数据**：存储格式须兼容旧版。本地快照遇到未知键会整体报错，新增设置若要兼容旧版须存为快照外的独立键。
+
+### 剧库缓存的并发读写
+
+Go 核心在 `engine.mu` 保护下用 `shareCatalogLocked` 获取只读列表，供搜索、请求返回和持久化快照在解锁后使用。改剧集或封面前，先通过 `writableCatalogLocked` 获取可写列表。整页替换用 `replaceCatalogLocked`，同时清除旧索引。标签切片等嵌套字段也按只读处理，更新时替换整个字段。
 
 ## 目录结构
 
@@ -88,7 +94,7 @@ Flutter 界面 + Go 原生核心。站源请求、解析、签名、缓存、下
 - 安装包：zip，`manifest.json` 和 `main.js` 放在根目录或唯一的一层文件夹里，其余文件忽略，整包不超过 8 MB。在「模块」页里从文件或地址安装，同一标识覆盖旧版本，标识或别名与其他站源重复时拒绝安装；安装和卸载不用重启。
 - 模块商店：读取 GitHub 组织 guoapp-modules 的 `index` 仓库里的 `index.json`（先 raw.githubusercontent.com，失败依次切换 jsDelivr 与 GitHub 代理镜像），按其中的仓库和标签下载 `manifest.json` 与 `main.js` 并核对 sha256，再走同样的安装确认。索引支持同模块并存不同 `api` 条目，客户端按自身支持的最高 `api` 槽位择优读取。模块的发版和上架方式见该组织的 `template` 与 `index` 仓库。
 - 内置模块：`build_native.py` / `build_ios.py` 把 `--bundle <模块目录>`（可多次指定）和环境变量 `BUNDLED_MODULES`（逗号分隔）里的模块复制到 `native/core/bundled/`（相对路径以仓库根目录为准），由 Go 以 `go:embed` 打进核心；该目录除 `.gitkeep` 外不入库，每次出包前清空重建。应用启动时，未安装或内置版本更高的内置模块写入数据目录的 `modules/`，用户卸载过的不再自动安装（记在 `modules/.bundled-removed.json`），模块商店在「内置」里照常列出，从安装包内的副本安装，索引读不到时也能装；索引里也有同一模块时，「在线仓库」另列一项，从索引下载，已安装模块按两者中较高的版本提示更新。官方包内置红果，来自私有仓库 guoapp-modules/hongguo，CI 用 Secret `HONGGUO_DEPLOY_KEY`（只读部署密钥）检出到 `bundled-modules/hongguo`。
-- 内置模块云更新：应用启动后在后台静默检查内置模块的云更新（`native/core/module_cloud_update.go`，不受「启动时检查更新」开关影响，用户主动卸载的不装回）。地址在编译期由环境变量 `MODULE_UPDATE_URL`（逗号分隔，未设时回退 `UPDATE_SERVER_URL`，即先走日本 VPS 反代再切 Cloudflare Worker）和签名公钥 `MODULE_UPDATE_PUBLIC_KEY`（Base64 编码的 32 字节 Ed25519 公钥）经 `scripts/app_build.py` 注入 Go。客户端请求 `GET /v1/modules/<id>/latest.json`（带请求头 `X-App-Client: guoapp`）按支持的 `api` 槽位从高到低匹配，远端版本更高时下载 zip 并核对 SHA-256、Ed25519 签名与包内 `api` 槽位一致性，校验通过后原子热替换并保留模块状态。Worker（`worker/`）提供同构的 `GET` 分发与带 `Authorization: Bearer <MODULE_PUBLISH_TOKEN>` 的 `PUT` 上传接口，包体存于 D1 表 `module_packages`。
+- 内置模块云更新：应用启动后在后台静默检查内置模块的云更新（`native/core/module_cloud_update.go`，不受「启动时检查更新」开关影响，用户主动卸载的不装回）。检查或下载失败后分别等待 30 秒、2 分钟、10 分钟重试，校验失败不连续重试。距离上次检查满 6 小时后回到前台会复查，重新安装内置站源时立即复查。管理员可通过模块「已安装」页的刷新按钮同时检查内置云更新与在线仓库，在线模块仍需确认安装。地址在编译期由环境变量 `MODULE_UPDATE_URL`（逗号分隔，未设时回退 `UPDATE_SERVER_URL`，即先走日本 VPS 反代再切 Cloudflare Worker）和签名公钥 `MODULE_UPDATE_PUBLIC_KEY`（Base64 编码的 32 字节 Ed25519 公钥）经 `scripts/app_build.py` 注入 Go。客户端请求 `GET /v1/modules/<id>/latest.json`（带请求头 `X-App-Client: guoapp`）按支持的 `api` 槽位从高到低匹配，远端版本更高时下载 zip 并核对 SHA-256、Ed25519 签名与包内 `api` 槽位一致性，校验通过后原子热替换并保留模块状态。Worker（`worker/`）提供同构的 `GET` 分发与带 `Authorization: Bearer <MODULE_PUBLISH_TOKEN>` 的 `PUT` 上传接口，包体存于 D1 表 `module_packages`。
 - 清单：`id`（小写字母、数字、`_`、`-`，最长 32 个字符，须与文件夹同名）、`name`、`version`、`description`、`runtime`（只支持 `js`）、`api`（支持 `1` 或 `2`）、`adult`（必填，是否限制级内容，`true` 或 `false`）、`hosts`（允许请求的静态域名，`*.example.com` 匹配子域名）、`dynamicHosts`（可选，需 `api: 2`，支持 `discovered` 导航页背书模式与 `script` 脚本注册模式：`mode`、`sources`（`discovered` 必填，支持域名、`*.suffix` 或精确 `https://` URL 前缀，且须已被 `hosts` 覆盖）、`max`（默认 `4`，上限 `8`）、`httpsOnly`（默认 `true`）、`includeSubdomains`（默认 `false`））、`capabilities`（可选能力，见下表）、`rankings`（榜单列表，每项 `id`、`name`、`description`）、`searchCategories`（可选搜索分类列表，需声明 `search` 能力，每项 `id`、`name`）。`mediaAuthPaths`（声明 `mediaAuth` 时必填，见下表）。其余可选字段对应站源描述：`allowEmptyCatalog`、`group`、`groupName`、`entryName`、`skipVipPrompt`、`aliases`、`hostSuffixes`、`baseUrl`、`noHostRotation`、`keepDetailEpisodes`、`continuousFeed`、`browserFingerprint`。
 - 入口：`main.js` 是 CommonJS，用 `module.exports` 导出 `categories(force)`、`catalogPage(page, category)`、`detail(sourceId)`、`resolveMedia(task)`，以及可选的 `validCategory(category)`。`categories` 只取到部分分类时返回 `{ items, incomplete: true }`，应用稍后会重取；`catalogPage` 和 `search` 返回 `{ items, hasMore, warning }`，有剧集又有 `warning` 时作为提示显示。函数必须同步返回，不能是异步函数。需要用户登录时抛出带 `loginRequired = true` 属性的 `Error`。
 - 分集：`detail` 返回的分集可带 `mediaType: "audio"` 标明是音频，播放时显示封面并隐藏画面比例；未声明时，文件只有音轨也按音频处理。多数分集的 `title` 不是「第 N 集」这类序号时，选集改为单列显示标题。
@@ -115,6 +121,10 @@ Flutter 界面 + Go 原生核心。站源请求、解析、签名、缓存、下
   - 网络：`fetch(request)`、`fetchText(request)`、`fetchPlaylist(request)`、`resolveRedirects(urls)`（并发 `HEAD` 解析短命跳转地址，跳过限流器，跨域名重定向只校验并返回 `Location` 不追打外部目标，单次上限 512 条，失败项保留原地址）、`reserve({ url, lane, background })`（先占限流名额，返回的 `ticket` 传给 `fetch`，用于签名里带时间戳的请求）、`retries()`、`maxPages()`、`sleep(ms)`。`fetch` 响应带 `url`（最终响应地址），`acceptStatus` 列出按正常响应返回的错误状态码（响应体须是 JSON），`noRedirect: true`（仅 `api >= 2`）禁用重定向并将 3xx 原样返回。`fetch` 和 `reserve` 抛出的错误带 `backoff`（站点要求暂缓）和 `oversized`（响应过大）属性，`fetch` 的错误还带 `status`、`body`、`blocked`（站点返回的状态码、响应体和是否被拦截）；报错信息里的站源名取清单的 `name`。`fetch` 的 `body` 可以是字符串或字节，`binary: true` 时响应的 `body` 为 `Uint8Array`（错误上的 `body` 仍是文本）；`fetch` 的 `direct` 改用不带浏览器指纹的普通连接；`fetchText` 的 `mirrors` 列出主地址失败后依次尝试的候选地址；`preferredSite()` 返回最近一次请求成功的域名（`scheme://host`）。所有请求及 `followRedirects: true` / `fetchText` 的每一跳重定向都须命中白名单（静态或已激活的动态域名），跨站重定向自动剥离敏感头；动态域名直连强制校验目标解析为公网 IP。
   - 动态域名（仅 `api >= 2`）：`setDynamicHosts(hosts)`（覆盖式注册动态公网域名，落盘保存在 `modules/.dynamic-hosts/<id>.json`，`discovered` 模式仅允许注册由 `sources` 响应或重定向发现的域名）、`dynamicHosts()`（返回当前生效的动态域名列表）、`discoveredHosts()`（返回当前候选发现池中的域名列表）。
   - 媒体：`prepareWebMedia(media, sourceName)`、`finishMedia(media)`。`resolveMedia` 返回的 `cencKey`、`hlsKey` 用 Base64 字符串。
+  - HLS 包装规则（2.0.7+119 起）：`resolveMedia` 返回值及各 `variants` 可分别提供 `mediaTransform`，仅用于 HLS，不与 `cencKey` 混用。省略时沿用原路径。`host.prepareWebMedia`、`host.finishMedia` 接受同一字段，`host.fetchPlaylist` 可传 `mediaTransform.playlist`。直接提供的 `playlist` 字符串必须已是明文 M3U8，规则仍应用于后续子清单和分片。
+    - 图片后直接跟 MPEG-TS：`return { url, referer, mediaTransform: { segment: 'pngPrefix' } };`。以 PNG 的 `IEND` 为界，不要再插入虚构的 `EXT-X-BYTERANGE`。
+    - PNG 私有块：`return { url, referer, mediaTransform: { playlist: 'pngChunk:roUd', segment: 'pngChunk:roUd' } };`。冒号后为四字母私有块名，首个数据字节为 `0`（原文）或 `1`（zlib）；清单与分片可单独声明。普通 M3U8 与 TS 也可混用。
+    - 仅处理完整的 TS 分片，跳过按字节范围切分、加密、带初始化映射的分片及独立密钥。清单上限 4 MiB，分片上限 16 MiB，解包前后均检查；预热另受预加载预算限制。播放端的 `Range` 针对解包后内容。不要向旧版客户端下发依赖新规则的清单。
   - 目录：`catalogContext()` 返回 `{ more, background }`，`isKnown(id)` 判断剧集是否已在列表里，`reportProgress(items)` 边取边上报。
   - 数据：`loadState(name)`、`saveState(name, value)`（按模块隔离、存到磁盘），`cacheGet(key)`、`cacheSet(key, value, ttlMs)`（同一模块各实例共享的内存缓存，`ttlMs` 为 0 表示不过期，`value` 为 `null` 删除），`exclusive(fn)`，`log(message)`。
   - 解析：`parseUrl(raw)`、`resolveUrl(base, ref)`（按 `base` 解析相对地址）、`parseHtml(text)`（返回 `{ tag, attrs, text, children }` 节点树）、`preserveIntegers(text)`（把 JSON 里超出安全范围的整数改成字符串，再交给 `JSON.parse`）。

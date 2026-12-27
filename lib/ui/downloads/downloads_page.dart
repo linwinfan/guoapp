@@ -9,6 +9,7 @@ import '../../download_overview.dart';
 import '../../local_store.dart';
 import '../../merge_queue.dart';
 import '../../models.dart';
+import '../../native_messages.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
 import '../shell/app_shell.dart';
@@ -163,9 +164,11 @@ class _DownloadsPageState extends State<DownloadsPage>
 
   _View _viewFor(int index) {
     final jobs = widget.downloads.jobs;
-    final pending = index == 0 ? pendingDownloads(jobs) : const <DownloadJob>[];
+    final pending = index == 0
+        ? widget.downloads.pending
+        : const <DownloadJob>[];
     final downloaded = index == 1
-        ? downloadedDramas(jobs)
+        ? widget.downloads.groups
         : const <DownloadedDrama>[];
     final sources = switch (index) {
       0 => downloadSources(pending),
@@ -175,23 +178,23 @@ class _DownloadsPageState extends State<DownloadsPage>
     final source = sources.any((site) => site.id == _sources[index])
         ? _sources[index]
         : '';
-    if (source.isNotEmpty) {
-      if (index == 0) pending.removeWhere((job) => job.drama.source != source);
-      if (index == 1) {
-        downloaded.removeWhere((item) => item.drama.source != source);
-      }
-    }
+    final visiblePending = source.isEmpty
+        ? pending
+        : pending.where((job) => job.drama.source == source).toList();
+    final visibleDownloaded = source.isEmpty
+        ? downloaded
+        : downloaded.where((item) => item.drama.source == source).toList();
     return (
-      pending: pending,
-      downloaded: downloaded,
+      pending: visiblePending,
+      downloaded: visibleDownloaded,
       sources: sources,
       source: source,
       selection: index != _tabs.index
           ? null
           : _selection?.intersection(
               index == 0
-                  ? {for (final job in pending) job.id}
-                  : {for (final item in downloaded) item.drama.id},
+                  ? {for (final job in visiblePending) job.id}
+                  : {for (final item in visibleDownloaded) item.drama.id},
             ),
     );
   }
@@ -461,7 +464,7 @@ class _DownloadsPageState extends State<DownloadsPage>
   }
 
   List<String> _tabLabels() {
-    final (:pending, :downloaded) = downloadCounts(widget.downloads.jobs);
+    final (:pending, :downloaded) = widget.downloads.counts;
     return [
       pending == 0 ? tr('下载中') : tr('下载中 {0}', [pending]),
       downloaded == 0 ? tr('已下载') : tr('已下载 {0}', [downloaded]),
@@ -1120,7 +1123,7 @@ class _JobRow extends StatelessWidget {
         ? '${job.stateLabel} ${(converted * 100).round()}%'
         : job.stateLabel;
     final detail = switch (job.state) {
-      'failed' => job.error,
+      'failed' => localizeNativeMessage(job.error),
       'queued' || 'converting' => '',
       _ when job.total > 0 =>
         '${formatBytes(job.bytes)} / ${formatBytes(job.total)}',

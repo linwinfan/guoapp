@@ -20,6 +20,19 @@ class AppDevice {
   static final windowsDisableAnimations = ValueNotifier(false);
   static int _animationRevision = 0;
 
+  static Future<void> syncLanguage() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await channel.invokeMethod<void>('setAppLanguage', {
+        'language': appLocale.languageCode,
+      });
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
+  }
+
   static void updateWindowsAnimations(bool disabled) {
     _animationRevision++;
     windowsDisableAnimations.value = disabled;
@@ -78,6 +91,34 @@ class AppDevice {
       return fallback;
     } on TimeoutException {
       return fallback;
+    }
+  }
+
+  static const scaleAuto = 0;
+  static const scaleSystem = -1;
+
+  static Future<int?> interfaceScale() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    try {
+      return await channel.invokeMethod<int>('interfaceScale');
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  static Future<bool> setInterfaceScale(int value) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return await channel.invokeMethod<bool>('setInterfaceScale', {
+            'value': value,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 

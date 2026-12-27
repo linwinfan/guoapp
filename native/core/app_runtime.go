@@ -95,6 +95,7 @@ type nativeInput struct {
 	Chapter         Chapter                 `json:"chapter"`
 	Index           int                     `json:"index"`
 	Quality         int                     `json:"quality"`
+	QueueManaged    bool                    `json:"queueManaged,omitempty"`
 	Session         string                  `json:"session"`
 	Sequence        int64                   `json:"sequence"`
 	Force           bool                    `json:"force"`
@@ -169,6 +170,7 @@ type nativeEngine struct {
 	mu                    sync.Mutex
 	installIDMu           sync.Mutex
 	catalogs              map[string][]LibraryDrama
+	sharedCatalogs        map[string]bool
 	catalogIndex          map[string]map[string]int
 	catalogStates         map[string]nativeCatalogState
 	categoryOptions       map[string][]Category
@@ -299,6 +301,7 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	router.record = d.recordDiagnostic
 	transport := newCoreTransport(router.proxy, cfg.InsecureTLS)
 	cdn := newCDNTransport(transport, newDNSResolver(transport))
+	cdn.record = d.recordDiagnostic
 	d.client = &http.Client{Transport: newHuangguoBrowserTransport(cdn, d), Timeout: 45 * time.Second,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
@@ -623,7 +626,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		}
 	}
 	if query == "" && page == 1 && !input.Force {
-		if cached := engine.nativeCached(cacheKey, false); cached.Fresh {
+		if cached := engine.readCatalogCache(cacheKey, false, true); cached.Fresh {
 			return cached, nil
 		}
 	}
@@ -668,7 +671,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	}
 	if query != "" {
 		engine.mu.Lock()
-		items := append([]LibraryDrama{}, engine.catalogs[source]...)
+		items := engine.shareCatalogLocked(source)
 		engine.mu.Unlock()
 		fields := strings.Fields(query)
 		words := make([]string, len(fields))

@@ -14,6 +14,7 @@ import '../../local_store.dart';
 import '../../media_controls.dart';
 import '../../mini_edge_snap.dart';
 import '../../models.dart';
+import '../../native_messages.dart';
 import '../../playback_preferences.dart';
 import '../../resource_settings.dart';
 import '../../resource_settings_editor.dart';
@@ -485,7 +486,16 @@ class SettingsSection extends StatelessWidget {
               preferences.copyWith(televisionDecoder: decoder),
             ),
           ),
-          if (Platform.isAndroid) const _RenderingTile(),
+          if (Platform.isAndroid) ...[
+            const _RenderingTile(),
+            SwitchTile(
+              title: tr('持续刷新界面'),
+              subtitle: tr('部分车机点击或滑动后画面不更新时可开启，可能增加功耗'),
+              value: store.frameKeepAlive,
+              onChanged: (value) =>
+                  saveSetting(context, () => store.setFrameKeepAlive(value)),
+            ),
+          ],
           SwitchTile(
             title: tr('自动播放下一集'),
             subtitle: tr('本集播完后自动连播下一集'),
@@ -936,7 +946,7 @@ class SettingsSection extends StatelessWidget {
     return [
       if (desktop) SettingsGroupHeader(tr('代理与并发'), first: true),
       if (settings != null && settings.warning.isNotEmpty)
-        _Note(settings.warning),
+        _Note(localizeNativeMessage(settings.warning)),
       SettingsCard(
         children: [
           ?_editorError(),
@@ -946,7 +956,7 @@ class SettingsSection extends StatelessWidget {
                 ? adminOnly
                 : switch (mode) {
                     'auto' when settings!.systemProxyStatus.isNotEmpty =>
-                      settings.systemProxyStatus,
+                      localizeNativeMessage(settings.systemProxyStatus),
                     'auto' => tr('跟随系统代理，未配置时直连'),
                     _ => null,
                   },

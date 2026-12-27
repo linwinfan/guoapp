@@ -195,11 +195,14 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _details ??= DramaDetails(
-      AppScope.of(context).repository,
-      widget.store,
-      widget.drama,
-    )..addListener(_detailsChanged);
+    if (_details == null) {
+      final scope = AppScope.of(context);
+      _details = DramaDetails(scope.repository, widget.store, widget.drama)
+        ..addListener(_detailsChanged);
+      if (_details!.allowed && !scope.television) {
+        PlaybackHandle.warmUp(widget.store.playbackPreferences);
+      }
+    }
     _details!.setGroupSize(
       AppScope.formFactorOf(context) == FormFactor.pad
           ? wideEpisodeGroupSize
@@ -1254,7 +1257,7 @@ class _DetailPageState extends State<DetailPage> {
 
   Widget _description(Drama drama, _Metrics m) {
     final colors = Theme.of(context).colorScheme;
-    final style = TextStyle(
+    final style = AppTheme.cjkTextStyle.copyWith(
       fontSize: m.body,
       height: m.bodyHeight,
       color: colors.onSurfaceVariant,

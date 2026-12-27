@@ -30,7 +30,7 @@ class _FailingFiles extends LocalFiles {
   }
 
   @override
-  Future<void> persist(File file, String content, {bool flush = true}) async {
+  Future<void> persist(File file, List<int> content, {bool flush = true}) async {
     writes++;
     flushes.add(flush);
     switch (failure) {
@@ -67,6 +67,36 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final first = drama('1', title: '旧资料');
   final second = drama('2', title: '新资料');
+
+  test(
+    'unrelated preferences keep library views, permission changes rebuild them',
+    () async {
+      final store = await openStore();
+      await store.toggleFavorite(first);
+      await store.saveWatch(watching(first));
+      final favorites = store.favorites;
+      final history = store.history;
+      final sources = store.sources;
+      final revision = store.libraryRevision;
+      await store.setThemeMode('dark');
+      await store.setPlayerWide(true);
+      await store.setPlaybackPreferences(const PlaybackPreferences(speed: 2));
+      await store.rememberSearch('新剧');
+      expect(store.favorites, same(favorites));
+      expect(store.history, same(history));
+      expect(store.sources, same(sources));
+      expect(store.libraryRevision, revision);
+      expect(store.playbackPreferences.speed, 2);
+      await store.setSourceEnabled(first.source, false);
+      expect(store.libraryRevision, greaterThan(revision));
+      expect(store.favorites, isEmpty);
+      expect(store.history, isEmpty);
+      expect(store.sources.any((source) => source.id == first.source), isFalse);
+      await store.setSourceEnabled(first.source, true);
+      expect(store.favorites.single.id, first.id);
+      expect(store.history.single.drama.id, first.id);
+    },
+  );
 
   group('migration', () {
     test('a v1 snapshot and standalone settings move into files', () async {
@@ -430,6 +460,23 @@ void main() {
     });
   });
 
+  test('frame refresh is local and notifies app config', () async {
+    final store = await _open();
+    expect(store.frameKeepAlive, isFalse);
+    var changes = 0;
+    store.appConfig.addListener(() => changes++);
+    await store.setFrameKeepAlive(true);
+    expect(changes, 1);
+    expect(store.frameKeepAlive, isTrue);
+    final backup = await store.exportBackup();
+    expect(jsonDecode(backup), isNot(contains('frameKeepAlive')));
+    final restarted = await restartStore(store);
+    expect(restarted.frameKeepAlive, isTrue);
+    await restarted.setFrameKeepAlive(false);
+    await restarted.importBackup(backup);
+    expect(restarted.frameKeepAlive, isFalse);
+  });
+
   group('backup', () {
     test('a round trip restores records and settings', () async {
       final store = await _open({'plugin_secret': 'stays-local'});
@@ -490,7 +537,7 @@ void main() {
         expect(
           [for (final site in SourceSite.values) site.id],
           [
-            'guipian',
+            if (allSourcesEnabled) 'guipian',
             'hongguo',
             ...original.where((id) => id != 'guipian' && id != 'hongguo'),
           ],
@@ -506,6 +553,10 @@ void main() {
         final restarted = await restartStore(store);
         expect(restarted.sourceOrder, ['hongguo', 'guipian']);
         expect(SourceSite.values.take(2).map((site) => site.id), [
+          'hongguo',
+          if (allSourcesEnabled) 'guipian',
+        ]);
+        expect(SourceSite.allValues.take(2).map((site) => site.id), [
           'hongguo',
           'guipian',
         ]);
