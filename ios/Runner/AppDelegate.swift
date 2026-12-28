@@ -30,12 +30,16 @@ import MediaPlayer
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "NetworkChanges") {
+      registrar.publish(NetworkChanges(messenger: registrar.messenger()))
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaControls") {
       mediaControls = MediaControls(messenger: registrar.messenger())
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DeviceSettings") {
       let channel = FlutterMethodChannel(name: "duanju/device", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { call, result in
+        if AppleDiagnostics.handle(call, result: result, channel: channel) { return }
         if call.method == "battery" {
           let device = UIDevice.current
           device.isBatteryMonitoringEnabled = true

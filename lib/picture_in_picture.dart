@@ -30,11 +30,12 @@ typedef IOSPictureInPicturePlayback = ({
 
 const desktopMinimumSize = Size(960, 640);
 
-Future<void> setDesktopMinimumSize(Size size) {
+Future<void> setDesktopMinimumSize(Size size, {double? portraitAspect}) {
   if (defaultTargetPlatform == TargetPlatform.windows) {
     return AppDevice.channel.invokeMethod<void>('setMinimumSize', {
       'width': size.width,
       'height': size.height,
+      'portraitAspect': ?portraitAspect,
     });
   }
   return windowManager.setMinimumSize(size);
@@ -61,7 +62,11 @@ Size _miniSize(double ratio, double extent) =>
 class PictureInPicture extends ChangeNotifier {
   PictureInPicture._() {
     if (!_system) return;
-    _channel.setMethodCallHandler(_handle);
+    if (_ios) {
+      _iosChannel.setMethodCallHandler(_handle);
+    } else {
+      AppDevice.installHandler(_handle);
+    }
     AppLifecycleListener(onStateChange: _lifecycleChanged);
     unawaited(_status());
   }

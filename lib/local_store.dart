@@ -22,6 +22,16 @@ import 'webdav_sync_data.dart';
 
 enum SyncChange { deferred, progress, edit }
 
+enum DesktopCardSize {
+  small(140),
+  standard(164),
+  large(196),
+  extraLarge(228);
+
+  const DesktopCardSize(this.columnStride);
+  final double columnStride;
+}
+
 const _usersFile = LocalFiles.marker;
 const _settingsFile = 'settings.json';
 const _displayModes = {'auto', 'television', 'phone', 'pad', 'window'};
@@ -256,6 +266,7 @@ class LocalStore extends ChangeNotifier {
     incognitoBrowse,
     canBrowse,
     historyTab,
+    desktopCardSize,
     sideBarExpanded,
     dockPreferences,
     headerPreferences,
@@ -267,7 +278,9 @@ class LocalStore extends ChangeNotifier {
     try {
       await _load();
     } on FileSystemException catch (error) {
-      DiaryService.add('[存储] 读写本地记录失败，原有记录已保留：$error');
+      DiaryService.add(
+        '[存储] 读写本地记录失败，原有记录已保留：${error.runtimeType} errno=${error.osError?.errorCode}',
+      );
       _block(_unreadable);
     }
     _invalidateCaches();
@@ -398,7 +411,7 @@ class LocalStore extends ChangeNotifier {
     try {
       return await files.read(name, decode: decode);
     } on FormatException {
-      DiaryService.add('[存储] $name 内容无法解析，已改名保留，按空记录继续');
+      DiaryService.add('[存储] 文件内容无法解析，已改名保留，按空记录继续');
       await files.quarantine(name).catchError((Object _) {});
       return null;
     }
@@ -770,6 +783,10 @@ class LocalStore extends ChangeNotifier {
   bool get followSystemColor => _backupFlag('followSystemColor');
   ThemeColor get themeColor =>
       ThemeColor.byName(_settings['themeColor']) ?? ThemeColor.orange;
+  DesktopCardSize get desktopCardSize => DesktopCardSize.values.firstWhere(
+    (size) => size.name == _settings['desktopCardSize'],
+    orElse: () => DesktopCardSize.standard,
+  );
   bool get sideBarExpanded => preferences.getBool('sideBarExpanded') ?? true;
   bool get playerWide => preferences.getBool('playerWide') ?? false;
   double get playerVolume => preferences.getDouble('playerVolume') ?? 100;
@@ -1164,6 +1181,8 @@ class LocalStore extends ChangeNotifier {
   );
   Future<void> setTelevisionKeyboard(bool value) =>
       _setting('televisionKeyboard', value);
+  Future<void> setDesktopCardSize(DesktopCardSize size) =>
+      _setting('desktopCardSize', size.name);
   Future<void> setHistoryTab(bool value) => _setting('historyTab', value);
   Future<void> setExploreBanner(bool value) => _setting('exploreBanner', value);
   Future<void> setPureBlack(bool value) => _setting('pureBlack', value);
@@ -1631,8 +1650,7 @@ class LocalStore extends ChangeNotifier {
           if (!sameDrama(merged, favorite)) {
             (favorites ??= Map.of(_favorites))[drama.id] = merged;
           }
-          final previousState =
-              states?[drama.id] ?? _followStates[drama.id]!;
+          final previousState = states?[drama.id] ?? _followStates[drama.id]!;
           final nextState = previousState.observe(merged);
           if (!_sameFollowState(nextState, previousState)) {
             (states ??= Map.of(_followStates))[drama.id] = nextState;
@@ -1777,7 +1795,9 @@ class LocalStore extends ChangeNotifier {
     try {
       await _loadUser();
     } on FileSystemException catch (error) {
-      DiaryService.add('[存储] 读写本地记录失败，原有记录已保留：$error');
+      DiaryService.add(
+        '[存储] 读写本地记录失败，原有记录已保留：${error.runtimeType} errno=${error.osError?.errorCode}',
+      );
       _block(_unreadable);
     }
     _epoch++;

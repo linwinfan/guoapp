@@ -212,7 +212,7 @@ abstract class AppRepository {
     String message, {
     String source = '',
   }) async {
-    DiaryService.add('[Video] $message');
+    DiaryService.add('[Video] $message', source: source);
   }
 
   Future<ResourceSettings> resourceSettings() async => const ResourceSettings();
@@ -766,13 +766,16 @@ class NativeRepository extends AppRepository {
   @override
   Future<void> syncIncognito(String mode, {bool clear = false}) async {
     if (clear) _memoryCovers.clear();
+    if (!background) DiaryService.privacyChanged(discard: clear);
     await _call({'action': 'setIncognito', 'incognito': mode, 'clear': clear});
   }
 
   @override
-  Future<void> resetNetwork() async {
+  Future<void> resetNetwork() => _resetNetwork(null);
+
+  Future<void> _resetNetwork(String? reason) async {
     if (!_initialized) return;
-    await _call({'action': 'resetNetwork'});
+    await _call({'action': 'resetNetwork', 'reason': ?reason});
   }
 
   @override
@@ -1106,6 +1109,36 @@ class NativeRepository extends AppRepository {
     }
   }
 
+  void attachDiagnostics({required Future<void> Function() clearRun}) {
+    Future<void> send(String action, [List<Map<String, Object>>? rows]) async {
+      final result = await (nativeRequest ?? _NativeWorkers.request)(
+        jsonEncode({
+          'action': action,
+          'diagnostics': ?rows,
+          if (access != null) 'incognito': access!.incognitoBrowse,
+        }),
+      ).timeout(const Duration(seconds: 5));
+      if (result['ok'] != true) throw AppFailure.fromNative(result);
+    }
+
+    DiaryService.attach(
+      background: background,
+      hidden: (source) {
+        final store = access;
+        if (store == null) return !background;
+        if (store.locked) return true;
+        if (store.incognitoBrowse == 'adult' && !SourceSite.isKnown(source)) {
+          return true;
+        }
+        return store.isIncognito(source);
+      },
+      write: (rows) => send('recordDiagnostics', rows),
+      erase: () async {
+        await Future.wait([clearRun(), send('clearDiagnostics')]);
+      },
+    );
+  }
+
   Future<Map<String, dynamic>> _call(Map<String, dynamic> input) async {
     try {
       final action = input['action'] as String;
@@ -1141,20 +1174,29 @@ class NativeRepository extends AppRepository {
         input['incognito'] = access!.locked ? 'off' : access!.incognitoBrowse;
       }
       final body = jsonEncode(input);
-      final response = await (nativeRequest ?? _NativeWorkers.request)(body).timeout(
-        Duration(
-          seconds: action == 'moveDownloads' || action == 'deleteAllData'
-              ? 620
-              : action == 'cacheDownloadDanmaku'
-              ? 130
-              : action == 'danmaku'
-              ? 15
-              : action == 'preload'
-              ? 20
-              : 70,
-        ),
-      );
+      final response = await (nativeRequest ?? _NativeWorkers.request)(body)
+          .timeout(
+            Duration(
+              seconds: action == 'moveDownloads' || action == 'deleteAllData'
+                  ? 620
+                  : action == 'cacheDownloadDanmaku'
+                  ? 130
+                  : action == 'danmaku'
+                  ? 15
+                  : action == 'preload'
+                  ? 20
+                  : 70,
+            ),
+          );
       if (response['ok'] != true) {
+        if (action != 'recordVideoDiagnostic' && !_inputIncognito(input)) {
+          DiaryService.add(
+            '[Core] $action failed',
+            level: 'error',
+            event: 'core.failure',
+            source: input['source'] as String?,
+          );
+        }
         throw AppFailure.fromNative(response);
       }
       final data = response['data'];
@@ -1192,7 +1234,7 @@ class NativeRepository extends AppRepository {
       );
     } catch (error) {
       if (!_inputIncognito(input)) {
-        DiaryService.add('[Core] ${input['action']} 调用异常：$error');
+        DiaryService.add('[Core] ${input['action']} 调用异常：${error.runtimeType}');
       }
       final text = '$error';
       throw AppFailure(
@@ -1315,7 +1357,7 @@ class NativeRepository extends AppRepository {
             : store.incognitoBrowse == 'all')) {
       return;
     }
-    debugPrint('[Diary] [Video] $message');
+    message = DiaryService.sanitize(message);
     try {
       await _call({
         'action': 'recordVideoDiagnostic',
@@ -1323,8 +1365,8 @@ class NativeRepository extends AppRepository {
         if (source.isNotEmpty) 'source': source,
       });
     } catch (_) {
-      DiaryService.add('[Video] $message');
-      DiaryService.add('[Video] 写入诊断文件失败');
+      DiaryService.add('[Video] $message', source: source);
+      DiaryService.add('[Video] 写入诊断文件失败', source: source);
     }
   }
 
@@ -1358,8 +1400,12 @@ class NativeRepository extends AppRepository {
     _installSources(build['sources']);
     if (!background) {
       await SystemProxyMonitor.start((value) async {
-        await _call({'action': 'updateSystemProxy', 'systemProxy': value});
-      });
+        final result = await _call({
+          'action': 'updateSystemProxy',
+          'systemProxy': value,
+        });
+        return result['changed'] == true;
+      }, resetNetwork: _resetNetwork);
       unawaited(BackgroundDownloads.prepare());
     }
   }

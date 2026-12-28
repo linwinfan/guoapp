@@ -39,6 +39,7 @@ class _PlaybackRepository extends FakeRepository {
   var fallbacks = 0;
   var resolveFailure = '';
   AppFailure? preloadFailure;
+  Completer<PlaybackPlan?>? pendingPreload;
   var _sessions = 0;
 
   PlaybackPlan _plan({int episode = 0, int route = 0}) {
@@ -85,6 +86,7 @@ class _PlaybackRepository extends FakeRepository {
     preloaded.add(episode.number);
     if (queueManaged) queueManagedPreloads.add(episode.number);
     if (preloadFailure case final failure?) throw failure;
+    if (pendingPreload case final pending?) return pending.future;
     return _plan(episode: episode.number);
   }
 
@@ -683,8 +685,12 @@ void main() {
     addTearDown(preview.dispose);
     preview.begin(1000);
     preview.finish(15000);
-    player.pending.completeError(StateError('seek failed'));
+    player.pending.completeError(StateError('seek failed: private payload'));
     await pumpEventQueue();
+    final failure = DiaryService.records.lastWhere(
+      (e) => e.event == 'play.seek_failed',
+    );
+    expect(failure.message, isNot(contains('private payload')));
     expect(preview.value, isNull);
     player.progress(_seconds(15));
     expect(settled, 1);
@@ -1157,11 +1163,61 @@ void main() {
     expect(store.watched(_show.id)!.episode, 1);
   });
 
+  testWidgets('playback diagnostics sample active playback every 30 seconds', (
+    tester,
+  ) async {
+    final store = await openStore();
+    final player = FakePlayer()..platform = FakeSeamlessPlatform();
+    final before = DiaryService.records.length;
+    final session = PlaybackSession(
+      repository: _PlaybackRepository(),
+      store: store,
+      detail: dramaDetail(_show, count: 1),
+      player: player,
+      index: 0,
+      autoplay: false,
+    );
+    try {
+      await tester.pump();
+      records() => DiaryService.records.skip(before);
+      expect(records().where((e) => e.event == 'play.start'), isEmpty);
+      session.start(0);
+      player.state = player.state.copyWith(buffer: _seconds(35));
+      for (var i = 1; i <= 250; i++) {
+        player.progress(_seconds(i / 10), duration: _seconds(90));
+      }
+      await tester.pump(_seconds(29));
+      expect(records().where((e) => e.event == 'play.start'), hasLength(1));
+      expect(records().where((e) => e.event == 'play.progress'), isEmpty);
+      await tester.pump(_seconds(1));
+      final sample = records().singleWhere((e) => e.event == 'play.progress');
+      expect(sample.source, _show.source);
+      expect(sample.message, contains('position_ms=25000'));
+      expect(sample.message, contains('ahead_ms=10000'));
+      expect(
+        records().map((e) => e.message).join(),
+        isNot(matches('测试剧|media.test|session-1')),
+      );
+      session.pause();
+      await tester.pump(_seconds(30));
+      expect(records().where((e) => e.event == 'play.progress'), hasLength(1));
+      await store.setIncognitoBrowse('all');
+      final count = records().length;
+      session.setPlaying(true);
+      await tester.pump(_seconds(30));
+      expect(records(), hasLength(count));
+    } finally {
+      session.dispose();
+      await tester.pump();
+    }
+  });
+
   test('only buffering that lasts counts as stalled', () async {
     final repository = _PlaybackRepository();
     final store = await openStore();
     final (session, player) = await _open(repository, store);
 
+    final before = DiaryService.records.length;
     player.buffer(true);
     await Future<void>.delayed(const Duration(milliseconds: 200));
     player.buffer(false);
@@ -1173,6 +1229,10 @@ void main() {
     expect(session.stalled, isTrue);
     player.buffer(false);
     expect(session.stalled, isFalse);
+    expect(DiaryService.records.skip(before).map((e) => e.event), [
+      'play.buffering',
+      'play.buffered',
+    ]);
   });
 
   test(
@@ -1351,6 +1411,174 @@ void main() {
       expect(platform.queued, hasLength(1));
     },
   );
+
+  group('ExoPlayer next episode', () {
+    late _PlaybackRepository repository;
+    late FakeSeamlessPlatform platform;
+    late _BufferPlayer player;
+    late PlaybackSession session;
+
+    Future<void> start({bool pending = false, bool expiring = false}) async {
+      repository = _PlaybackRepository(
+        planBuilder: expiring
+            ? (episode, id, route) => PlaybackPlan(
+                url: 'https://media.test/$id.mp4',
+                session: 'session-$id',
+                expiresAt: id == 2
+                    ? DateTime.now().millisecondsSinceEpoch + 5300
+                    : 0,
+              )
+            : null,
+      );
+      if (pending) repository.pendingPreload = Completer<PlaybackPlan?>();
+      platform = FakeSeamlessPlatform();
+      player = _BufferPlayer()..platform = platform;
+      session = PlaybackSession(
+        repository: repository,
+        store: await openStore(),
+        detail: dramaDetail(_show, count: 3),
+        player: player,
+        nativeFallback: () => FakePlayer(),
+        index: 0,
+      );
+      addTearDown(() {
+        if (_closed.add(session)) session.dispose();
+      });
+      await pumpEventQueue();
+      player.progress(_seconds(1.5), duration: _seconds(3));
+      player.emitBuffer(_seconds(3));
+      await pumpEventQueue();
+      expect(repository.preloaded, [2]);
+      player.state = player.state.copyWith(
+        position: Duration.zero,
+        duration: Duration.zero,
+        buffer: Duration.zero,
+        playing: false,
+      );
+    }
+
+    const warm = PlaybackPlan(
+      url: 'https://media.test/warm.mp4',
+      session: 'warm',
+    );
+
+    test('takes an in-flight preload without a second resolve', () async {
+      await start(pending: true);
+      final switching = session.next();
+      await pumpEventQueue();
+      player.buffer(false);
+      repository.pendingPreload!.complete(warm);
+      await switching;
+      expect(player.opened.last.uri, warm.url);
+      expect(repository.resolved, hasLength(1));
+      expect(repository.released, isNot(contains('warm')));
+      expect(platform.queued, isEmpty);
+    });
+
+    test('a failed handoff resolves the next episode normally', () async {
+      await start(pending: true);
+      final switching = session.next();
+      await pumpEventQueue();
+      repository.pendingPreload!.completeError(AppFailure('preload failed'));
+      await switching;
+      expect(repository.resolved.map((r) => r.episode), [1, 2]);
+      expect(session.ready, isTrue);
+      expect(platform.queued, isEmpty);
+    });
+
+    test('disposal releases the incoming plan without reopening', () async {
+      await start(pending: true);
+      final switching = session.next();
+      await pumpEventQueue();
+      _close(session);
+      repository.pendingPreload!.complete(warm);
+      await switching;
+      await pumpEventQueue();
+      expect(repository.released.where((id) => id == 'warm'), hasLength(1));
+      expect(repository.resolved, hasLength(1));
+      expect(player.opened, hasLength(1));
+    });
+
+    test('times out then releases a late preload once', () async {
+      await start(pending: true);
+      await session.next().timeout(_seconds(2));
+      repository.pendingPreload!.complete(warm);
+      await pumpEventQueue();
+      expect(repository.resolved.map((r) => r.episode), [1, 2]);
+      expect(repository.released.where((id) => id == 'warm'), hasLength(1));
+      expect(platform.queued, isEmpty);
+    });
+
+    test('a later selection supersedes a handoff', () async {
+      await start(pending: true);
+      final switching = session.next();
+      await pumpEventQueue();
+      await session.play(2);
+      repository.pendingPreload!.complete(warm);
+      await switching;
+      await pumpEventQueue();
+      expect(session.index, 2);
+      expect(repository.resolved.map((r) => r.episode), [1, 3]);
+      expect(repository.released.where((id) => id == 'warm'), hasLength(1));
+    });
+
+    for (final auto in [false, true]) {
+      test('refreshes expired queue before advance auto=$auto', () async {
+        await start(expiring: true);
+        final tag = platform.queued.single.tag;
+        await Future<void>.delayed(_seconds(.4));
+        if (auto) {
+          platform.emitTransition(tag);
+        } else {
+          await session.next();
+        }
+        platform.emitTransition(tag);
+        await pumpEventQueue();
+        expect(session.index, 1);
+        expect(platform.advanceCalls, 0);
+        expect(repository.resolved.map((r) => r.episode), [1, 2]);
+        expect(
+          repository.released.where((id) => id == 'session-2'),
+          hasLength(1),
+        );
+      });
+    }
+
+    test(
+      'a silent transition refreshes once before decoder fallback',
+      () async {
+        await start();
+        platform.emitTransition(platform.queued.single.tag);
+        await Future<void>.delayed(_seconds(6.3));
+        expect(session.player, same(player));
+        expect(repository.resolved.map((r) => r.episode), [1, 2]);
+        expect(repository.fallbacks, 0);
+      },
+    );
+
+    test(
+      'growth defers a buffering timeout and pause cancels monitoring',
+      () async {
+        final now = DateTime.utc(2026);
+        final guard = QueueStartup(now);
+        bool stalled(int seconds, int buffered) => guard.timedOut(
+          now: now.add(_seconds(seconds)),
+          buffer: _seconds(buffered),
+          playing: false,
+          buffering: true,
+        );
+        expect(stalled(7, 0), isFalse);
+        expect(stalled(8, 1), isFalse);
+        expect(stalled(15, 1), isFalse);
+        expect(stalled(16, 1), isTrue);
+        await start();
+        platform.emitTransition(platform.queued.single.tag);
+        session.setPlaying(false);
+        expect(session.paused, isTrue);
+        expect(session.healthTimerActive, isFalse);
+      },
+    );
+  });
 
   test(
     'a fully buffered short episode queues without a three second lead',
@@ -1597,6 +1825,7 @@ void main() {
     final repository = _PlaybackRepository(
       planBuilder: (_, _, _) => const PlaybackPlan(
         url: 'http://127.0.0.1:63054/private?token=hidden',
+        session: 'private-session',
         decryptionKey: 'secret-key',
         headers: {'X-Auth': 'secret-header'},
       ),
@@ -1604,7 +1833,7 @@ void main() {
     final player = FakePlayer()
       ..openError = StateError(
         'loadlist failed http://127.0.0.1:63054/private?token=hidden '
-        'secret-key secret-header\nAuthorization: Bearer private-token',
+        '测试剧 private-session secret-key secret-header\nAuthorization: Bearer private-token',
       );
     final before = DiaryService.entries.length;
     final session = PlaybackSession(
@@ -1627,7 +1856,7 @@ void main() {
     expect(log, contains('stage=player.open target=loopback port=63054'));
     expect(log, contains('StateError: Bad state: loadlist failed'));
     expect(log, contains('FakePlayer.open'));
-    expect(log, isNot(matches('private|hidden|secret|127.0.0.1')));
+    expect(log, isNot(matches('测试剧|private|hidden|secret|127.0.0.1')));
   });
 
   test('open failure omits file paths and respects incognito mode', () async {

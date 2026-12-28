@@ -13,6 +13,7 @@
 #include "app_branding.h"
 #include "flutter/generated_plugin_registrant.h"
 
+#include "diagnostics.h"
 #include "mini_edge_snap.h"
 #include "resource.h"
 
@@ -167,6 +168,8 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  network_changes_ = std::make_unique<NetworkChanges>(
+      GetHandle(), flutter_controller_->engine()->messenger());
   media_controls_ = std::make_unique<MediaControls>(
       GetHandle(), flutter_controller_->engine()->messenger());
   device_channel_ =
@@ -176,6 +179,30 @@ bool FlutterWindow::OnCreate() {
   device_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() == "diagnosticPing") {
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        if (call.method_name() == "configureDiagnostics") {
+          const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+          const bool configured = args && diagnostics::Configure(
+              Utf16FromUtf8(StringArgument(*args, "directory").value_or("")),
+              StringArgument(*args, "run").value_or(""),
+              BoolArgument(*args, "enabled"), BoolArgument(*args, "clear"),
+              BoolArgument(*args, "allowDump"));
+          result->Success(flutter::EncodableValue(configured));
+          return;
+        }
+        if (call.method_name() == "getDiagnosticEnvironment" ||
+            call.method_name() == "getDiagnosticResources") {
+          Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+          flutter_controller_->engine()->GetGraphicsAdapter(&adapter);
+          result->Success(flutter::EncodableValue(
+              call.method_name() == "getDiagnosticEnvironment"
+                  ? diagnostics::Environment(adapter.Get())
+                  : diagnostics::Resources(adapter.Get())));
+          return;
+        }
         if (call.method_name() == "getDisableAnimations") {
           if (const auto disabled = SystemAnimationsDisabled()) {
             result->Success(flutter::EncodableValue(*disabled));
@@ -231,6 +258,7 @@ bool FlutterWindow::OnCreate() {
           }
           minimum_width_ = *width;
           minimum_height_ = *height;
+          portrait_aspect_ = DoubleArgument(*args, "portraitAspect").value_or(0);
           result->Success();
           return;
         }
@@ -825,20 +853,39 @@ void FlutterWindow::ToggleHidden() {
   }
 }
 
-void FlutterWindow::KeepMiniAspect(WPARAM edge, RECT* frame) {
-  double width = frame->right - frame->left;
-  double height = frame->bottom - frame->top;
-  if (edge == WMSZ_TOP || edge == WMSZ_BOTTOM) {
-    width = height * mini_aspect_;
+void FlutterWindow::KeepVideoAspect(WPARAM edge, RECT* frame) {
+  HWND window = GetHandle();
+  const double scale = WindowScale(window);
+  const double aspect = mini_ ? mini_aspect_ : portrait_aspect_;
+  double border = 0;
+  double title = 0;
+  if (!mini_) {
+    RECT outer{}, client{};
+    if (!GetWindowRect(window, &outer) || !GetClientRect(window, &client)) return;
+    border = outer.right - outer.left - client.right;
+    title = outer.bottom - outer.top - client.bottom;
+  }
+  const bool vertical = edge == WMSZ_TOP || edge == WMSZ_BOTTOM;
+  double height = vertical ? frame->bottom - frame->top - title
+                           : (frame->right - frame->left - border) / aspect;
+  if (mini_) {
+    height = std::max(height, kMiniMinExtent * scale / std::max(1.0, aspect));
   } else {
-    height = width / mini_aspect_;
+    height = std::max({height, minimum_height_ * scale - title,
+                       (minimum_width_ * scale - border) / aspect});
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+                       &monitor)) {
+      const RECT& work = monitor.rcWork;
+      height = std::min(height, work.bottom - work.top - title);
+    }
   }
-  const double minimum = kMiniMinExtent * WindowScale(GetHandle());
-  const double extent = std::max(width, height);
-  if (extent < minimum) {
-    width *= minimum / extent;
-    height *= minimum / extent;
+  double width = height * aspect + border;
+  if (!mini_) {
+    width = std::max(width, minimum_width_ * scale);
   }
+  height += title;
   if (edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT) {
     frame->left = frame->right - std::lround(width);
   } else {
@@ -858,6 +905,7 @@ void FlutterWindow::OnDestroy() {
   CancelResizeRecovery();
   UnregisterHotKey(GetHandle(), kBossKeyId);
   RemoveTrayIcon();
+  network_changes_.reset();
   media_controls_.reset();
   device_channel_.reset();
   taskbar_.Reset();
@@ -872,6 +920,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == NetworkChanges::kChangeMessage) {
+    if (network_changes_) network_changes_->HandleChange();
+    return 0;
+  }
   if (message == WM_SETTINGCHANGE && device_channel_) {
     if (const auto disabled = SystemAnimationsDisabled()) {
       device_channel_->InvokeMethod(
@@ -968,8 +1020,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       return 0;
     case WM_SIZING:
-      if (mini_) {
-        KeepMiniAspect(wparam, reinterpret_cast<RECT*>(lparam));
+      if (mini_ || (!fullscreen_ && portrait_aspect_ > 0 && portrait_aspect_ < 1)) {
+        KeepVideoAspect(wparam, reinterpret_cast<RECT*>(lparam));
         return TRUE;
       }
       break;
