@@ -865,6 +865,11 @@ class _DesktopSettingsDialogState extends State<_DesktopSettingsDialog> {
     ),
     (
       group: SettingsGroup.playback,
+      title: tr('视频缓存上限'),
+      keywords: tr('播放缓存 回看 容量 磁盘 空间'),
+    ),
+    (
+      group: SettingsGroup.playback,
       title: tr('过滤 HLS 广告'),
       keywords: tr('去广告 切片 播放'),
     ),
@@ -911,7 +916,7 @@ class _DesktopSettingsDialogState extends State<_DesktopSettingsDialog> {
     (
       group: SettingsGroup.privacy,
       title: tr('老板键与小窗贴边隐藏'),
-      keywords: tr('老板键 贴边自动暂停 隐藏 隐私'),
+      keywords: tr('老板键 恢复窗口后继续播放 自动续播 贴边自动暂停 隐藏 隐私'),
     ),
     (
       group: SettingsGroup.download,

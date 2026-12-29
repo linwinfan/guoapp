@@ -899,10 +899,14 @@ const englishTexts = <String, String>{
   '原始配置已保存': 'Original settings saved',
   '老板键快捷键': 'Boss key shortcut',
   '老板键': 'Boss key',
-  '全局生效，随时隐藏窗口并暂停': 'Global shortcut to hide or restore the window and pause',
+  '全局生效，随时隐藏窗口并暂停': 'Global shortcut to hide the window and pause playback',
   '未设置': 'Not set',
   '先在下方设置快捷键': 'Set a shortcut below first',
-  '按下 {0} 隐藏或恢复窗口并暂停': 'Press {0} to hide or restore the window and pause',
+  '按下 {0} 隐藏或恢复窗口': 'Press {0} to hide or restore the window',
+  '恢复窗口后继续播放': 'Resume playback when restoring the window',
+  '用老板键恢复窗口时，继续隐藏前正在播放的内容':
+      'Resume only if playback was active when you hid the window with the boss key',
+  '需先开启老板键': 'Turn on the boss key first',
   '按下新的快捷键：字母、数字或 F1~F12，可搭配修饰键。':
       'Press a new shortcut: a letter, number or F1–F12, optionally with modifiers.',
   '当前：{0}': 'Current: {0}',
@@ -1007,6 +1011,7 @@ const englishTexts = <String, String>{
   '拉伸 铺满 原始 播放': 'stretch fill original playback',
   '硬解 软解 兼容 播放': 'hardware software decoding compatibility playback',
   '连播 预加载 预开 播放': 'autoplay auto-play preload preopen next episode playback',
+  '播放缓存 回看 容量 磁盘 空间': 'playback cache replay size disk storage space',
   '去广告 切片 播放': 'skip ads ad filter segments playback',
   '跳过详情页 横屏视频竖屏看 播放': 'skip details landscape portrait playback',
   '时钟 网速 画面信息 播放': 'clock network speed on-screen info playback',
@@ -1017,7 +1022,8 @@ const englishTexts = <String, String>{
       'shortcuts keyboard mouse wheel reset defaults controls',
   '隐私 历史 搜索 缓存': 'privacy history search cache',
   '封面模糊按钮 全局模糊封面 开屏自动模糊 隐私': 'blur covers button global startup privacy',
-  '老板键 贴边自动暂停 隐藏 隐私': 'boss key auto pause edge hide privacy',
+  '老板键 恢复窗口后继续播放 自动续播 贴边自动暂停 隐藏 隐私':
+      'boss key resume playback restore window auto pause edge hide privacy',
   '下载 目录 文件夹 空间': 'downloads directory folder space',
   '下载 VIP 集 同时缓存弹幕': 'download VIP episodes cache danmaku',
   '下载 并发 按站源分类保存': 'downloads concurrency parallel sort by source',
@@ -1121,6 +1127,9 @@ const englishTexts = <String, String>{
   '预开下一集': 'Preopen next episode',
   '提前就绪下一集，切集更快': 'Preloads the next episode for faster switching',
   '需先开启预加载下一集': 'Turn on "Preload next episode" first',
+  '视频缓存上限': 'Video cache limit',
+  '回看时减少重复加载，关闭会清空本机视频缓存':
+      'Reduces reloading on replay. Turning this off clears the video cache on this device.',
   '过滤 HLS 广告': 'Filter HLS ads',
   '跳过插播广告切片，缺段时可关闭':
       'Skips inserted ad segments; turn off if scenes are missing',
