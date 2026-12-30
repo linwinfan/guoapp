@@ -188,6 +188,7 @@ Windows 数据目录为 `%APPDATA%\<包名>`：`Runner.rc` 不设 CompanyName，
 6. `scripts/release_manifest.py` 生成 `guoapp-update.json`，逐个回读校验 MD5。
 7. 用 `apksigner` 比对新包与最近已发布 Release 的证书 SHA-256，不一致时停止（覆盖安装会失败）。
 8. 先 `git push origin HEAD:main`（GitHub 要求 Release 的目标提交已经推送，否则创建 Release 报 `target_commitish is invalid`），再创建或 `--clobber` 更新 Release，tag 由 `gh` 直接建在远端。发布失败时代码已经推送，会打印需要手工补发的版本与 tag。
+9. 发布成功后在 `/home/lichunguo/git/openbox` 同步开源聚宝盆商店：上传 arm64 APK 到 `apks` release，更新 `store/store.json` 与 `app/src/main/assets/store_seed.json` 的版本、直链与 md5/size 并推送。这一步失败只打印 `[WARN]`，不改变「已发布」的结果。
 
 `--dry-run` 只做到第 3 步为止并回滚，不构建不发布，用于确认「今天能不能自动发」。退出码：0 已发布或无需动作，1 前置条件或验证不满足，2 上游冲突需人工处理。
 

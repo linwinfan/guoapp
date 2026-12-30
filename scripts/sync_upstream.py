@@ -13,6 +13,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +28,7 @@ ABIS = ('arm64-v8a', 'armeabi-v7a', 'x86_64')
 RELEASE_ASSET = 'guoapp-update.json'
 NDK_FALLBACK = '27.1.12297006'
 GO_TOOLCHAIN = 'go1.26.10'
+STORE_REPO = Path(os.environ.get('OPENBOX_REPO', str(Path.home() / 'git' / 'openbox')))
 
 
 class Stop(Exception):
@@ -446,8 +449,82 @@ def main():
     if run(['git', 'rev-parse', '-q', '--verify', f'refs/tags/{new_tag}'], check=False)[0] == 0:
         run(['git', 'push', FORK_REMOTE, f'tags/{new_tag}'], check=False)
 
+    sync_openbox_store(base, build)
     print(f'[OK] 已发布 {base}+{build}（tag {new_tag}），合并上游 {incoming} 个提交', flush=True)
     return 0
+
+
+def sync_openbox_store(base, build):
+    """发布后把新版本同步到开源聚宝盆商店：上传 APK、更新索引并推送。"""
+    if not (STORE_REPO / '.git').exists():
+        print(f'[WARN] 未找到开源聚宝盆仓库 {STORE_REPO}，商店未更新', flush=True)
+        return
+    _, status = run(['git', '-C', str(STORE_REPO), 'status', '--porcelain', '--untracked-files=no'],
+                    check=False)
+    if status.strip():
+        print('[WARN] 开源聚宝盆工作区不干净，商店未更新', flush=True)
+        return
+    code, _ = run(['git', '-C', str(STORE_REPO), 'fetch', 'origin', 'main'], check=False)
+    if code != 0:
+        print('[WARN] 拉取开源聚宝盆失败，商店未更新', flush=True)
+        return
+    code, _ = run(['git', '-C', str(STORE_REPO), 'merge', '--ff-only', 'origin/main'], check=False)
+    if code != 0:
+        print('[WARN] 开源聚宝盆无法快进到 origin/main，商店未更新', flush=True)
+        return
+    _, remote = run(['git', '-C', str(STORE_REPO), 'config', '--get', 'remote.origin.url'],
+                    check=False)
+    match = re.search(r'github\.com[:/]([^/]+)/([^/.]+)', remote.strip())
+    if match is None:
+        print('[WARN] 无法解析开源聚宝盆仓库地址，商店未更新', flush=True)
+        return
+    store_slug = f'{match.group(1)}/{match.group(2)}'
+    source = OUTPUT_DIRECTORY / f'guoapp-{base}+{build}-arm64-v8a.apk'
+    if not source.is_file():
+        print(f'[WARN] 缺少 {source}，商店未更新', flush=True)
+        return
+    asset = f'guoapp-{base}+{build}.apk'
+    with tempfile.TemporaryDirectory(prefix='store-') as staging:
+        hosted = Path(staging) / asset
+        shutil.copy2(source, hosted)
+        code, _ = run(['gh', 'release', 'upload', 'apks', str(hosted), '--clobber',
+                       '-R', store_slug], check=False)
+    if code != 0:
+        print('[WARN] 上传 APK 到开源聚宝盆失败，商店未更新', flush=True)
+        return
+    md5 = hashlib.md5(source.read_bytes()).hexdigest()
+    size = source.stat().st_size
+    for rel in ('store/store.json', 'app/src/main/assets/store_seed.json'):
+        path = STORE_REPO / rel
+        data = json.loads(path.read_text(encoding='utf-8'))
+        entry = next((item for item in data.get('apps', []) if item.get('id') == 'guoapp'), None)
+        if entry is None:
+            print(f'[WARN] {rel} 缺少 guoapp 条目，商店未更新', flush=True)
+            return
+        entry['versionName'] = f'{base}+{build}'
+        entry['apk'] = f'https://github.com/{store_slug}/releases/download/apks/{asset}'
+        entry['md5'] = md5
+        entry['size'] = size
+        data['updatedAt'] = date.today().isoformat()
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    run(['git', '-C', str(STORE_REPO), 'add', 'store/store.json',
+         'app/src/main/assets/store_seed.json'])
+    _, changed = run(['git', '-C', str(STORE_REPO), 'status', '--porcelain',
+                      '--untracked-files=no'], check=False)
+    if not changed.strip():
+        print(f'[STORE] 开源聚宝盆商店已是 {base}+{build}', flush=True)
+        return
+    code, _ = run(['git', '-C', str(STORE_REPO), '-c', 'user.name=' + author()[0],
+                   '-c', 'user.email=' + author()[1], 'commit', '-q', '-m',
+                   f'store: 更新 小果影视 到 {base}+{build}'], check=False)
+    if code != 0:
+        print('[WARN] 提交开源聚宝盆改动失败，商店未更新', flush=True)
+        return
+    code, _ = run(['git', '-C', str(STORE_REPO), 'push', 'origin', 'main'], check=False)
+    if code != 0:
+        print('[WARN] 推送开源聚宝盆失败，商店未更新', flush=True)
+        return
+    print(f'[STORE] 已同步开源聚宝盆商店 {base}+{build}', flush=True)
 
 
 def author():
