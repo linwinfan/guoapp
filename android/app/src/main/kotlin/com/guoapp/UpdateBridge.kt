@@ -10,6 +10,7 @@ import java.io.File
 
 private const val UPDATE_AUTHORITY_SUFFIX = ".update"
 private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+private const val STORE_PACKAGE = "io.github.linwinfan.openboxx"
 
 class UpdateBridge(private val activity: MainActivity) {
 
@@ -27,8 +28,15 @@ class UpdateBridge(private val activity: MainActivity) {
             }
             "installPackage" -> install(arguments["path"] as? String, result)
             "deletePackage" -> delete(arguments["path"] as? String, result)
+            "openStore" -> result.success(openStore())
             else -> result.notImplemented()
         }
+    }
+
+    private fun openStore(): Boolean {
+        val intent = activity.packageManager.getLaunchIntentForPackage(STORE_PACKAGE)
+            ?: return false
+        return runCatching { activity.startActivity(intent) }.isSuccess
     }
 
     private fun install(path: String?, result: MethodChannel.Result) {

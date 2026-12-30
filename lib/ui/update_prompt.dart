@@ -1,16 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../app_language.dart';
 import '../app_update.dart';
 import '../core_bridge.dart';
 import '../local_store.dart';
+import '../update_launcher.dart';
 import 'app_scope.dart';
 import 'modules/module_update_prompt.dart';
-import 'update_download.dart';
 import 'widgets/focus_ring.dart';
 
 var _backgroundStarted = false;
@@ -19,7 +17,7 @@ const _manualCooldown = Duration(seconds: 30);
 DateTime? _lastManualCheck;
 AppUpdate? _lastManualUpdate;
 
-enum _UpdateChoice { mute, skip, dismiss, download, mirrorDownload }
+enum _UpdateChoice { mute, skip, dismiss, update }
 
 void startBackgroundStartupTasks(BuildContext context, LocalStore store) {
   final repository = AppScope.of(context).repository;
@@ -72,10 +70,8 @@ Future<void> _checkAppUpdateAtStartup(
       await store.setCheckUpdates(false);
     case _UpdateChoice.skip:
       await store.setIgnoredUpdate(update.version);
-    case _UpdateChoice.download:
-      if (context.mounted) await _applyUpdate(context, update);
-    case _UpdateChoice.mirrorDownload:
-      if (context.mounted) await _openMirrorDownload(context, update);
+    case _UpdateChoice.update:
+      if (context.mounted) await _openStore(context);
     case _UpdateChoice.dismiss || null:
       return;
   }
@@ -116,17 +112,7 @@ Future<void> checkUpdateManually(BuildContext context) async {
   if (!context.mounted) return;
   final choice = await _askUpdate(context, current, update, manual: true);
   if (!context.mounted) return;
-  if (choice == _UpdateChoice.mirrorDownload) {
-    await _openMirrorDownload(context, update);
-  } else if (choice == _UpdateChoice.download) {
-    await _applyUpdate(context, update);
-  }
-}
-
-Future<void> _applyUpdate(BuildContext context, AppUpdate update) async {
-  final repository = AppScope.of(context).repository;
-  if (await runInAppUpdate(context, repository, update)) return;
-  if (context.mounted) await _openRelease(context, update.url);
+  if (choice == _UpdateChoice.update) await _openStore(context);
 }
 
 Future<_UpdateChoice?> _askUpdate(
@@ -135,7 +121,6 @@ Future<_UpdateChoice?> _askUpdate(
   AppUpdate update, {
   required bool manual,
 }) {
-  final hasDirect = update.downloadUrl.isNotEmpty;
   return showDialog<_UpdateChoice>(
     context: context,
     builder: (dialogContext) => AlertDialog(
@@ -162,7 +147,6 @@ Future<_UpdateChoice?> _askUpdate(
           if (!manual) (_UpdateChoice.mute, tr('不再提醒')),
           if (!manual) (_UpdateChoice.skip, tr('忽略此版本')),
           (_UpdateChoice.dismiss, tr('忽略')),
-          if (hasDirect) (_UpdateChoice.download, tr('GitHub 发布页')),
         ])
           FocusRing(
             child: TextButton(
@@ -173,11 +157,8 @@ Future<_UpdateChoice?> _askUpdate(
         FocusRing(
           child: FilledButton(
             autofocus: true,
-            onPressed: () => Navigator.pop(
-              dialogContext,
-              hasDirect ? _UpdateChoice.mirrorDownload : _UpdateChoice.download,
-            ),
-            child: Text(hasDirect ? tr('加速下载') : tr('更新')),
+            onPressed: () => Navigator.pop(dialogContext, _UpdateChoice.update),
+            child: Text(tr('更新')),
           ),
         ),
       ],
@@ -185,36 +166,21 @@ Future<_UpdateChoice?> _askUpdate(
   );
 }
 
-Future<void> _openMirrorDownload(BuildContext context, AppUpdate update) async {
-  final repository = AppScope.of(context).repository;
-  final messenger = ScaffoldMessenger.of(context);
-  messenger
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(tr('正在选择可用镜像…'))));
-  try {
-    final resolved = await repository.resolveUpdateDownload(update.downloadUrl);
-    if (!context.mounted) return;
-    messenger.hideCurrentSnackBar();
-    await _openRelease(context, resolved);
-  } catch (_) {
-    if (!context.mounted) return;
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(tr('镜像暂不可用，已改为打开 GitHub 发布页'))));
-    await _openRelease(context, update.url);
-  }
-}
-
-Future<void> _openRelease(BuildContext context, String url) async {
-  final opened = await launchUrl(
-    Uri.parse(url),
-    mode: LaunchMode.externalApplication,
-  ).catchError((_) => false);
+Future<void> _openStore(BuildContext context) async {
+  final opened = await UpdateLauncher.openStore();
   if (opened) return;
-  await Clipboard.setData(ClipboardData(text: url));
-  if (context.mounted) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(tr('无法打开浏览器，链接已复制'))));
-  }
+  if (!context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      content: Text(tr('无法正常升级，请先下载安装开源聚宝盆')),
+      actions: [
+        FilledButton(
+          autofocus: true,
+          onPressed: () => Navigator.pop(dialogContext),
+          child: Text(tr('确定')),
+        ),
+      ],
+    ),
+  );
 }

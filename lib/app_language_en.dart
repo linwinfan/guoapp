@@ -1313,6 +1313,7 @@ const englishTexts = <String, String>{
   '忽略此版本': 'Ignore this version',
   '忽略': 'Ignore',
   '加速下载': 'Mirror download',
+  '无法正常升级，请先下载安装开源聚宝盆': 'Unable to update. Download and install OpenBox first',
   'GitHub 发布页': 'GitHub release',
   '正在选择可用镜像…': 'Finding an available mirror…',
   '镜像暂不可用，已改为打开 GitHub 发布页':
