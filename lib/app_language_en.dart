@@ -257,7 +257,6 @@ const englishTexts = <String, String>{
   '正在准备下一集': 'Preparing next episode',
   '下一集预加载暂不可用，切集时会重新获取':
       'Next episode preload unavailable; it will be fetched when switching',
-  '播放后段提前准备下一集': 'Prepares the next episode near the end of playback',
   '未取得预加载结果': 'No preload result',
   '下一集播放凭证即将过期': 'Next episode playback token is about to expire',
   '读取失败({0})': 'Failed to load ({0})',
@@ -808,6 +807,7 @@ const englishTexts = <String, String>{
   '暂无简介': 'No synopsis',
   '已选 {0} 集': '{0} episodes selected',
   '{0}共 {1} 集': '{0}{1} episodes',
+  '网络不可用，请联网后重试。': 'Network unavailable. Reconnect and try again.',
   '暂时无法播放': 'Can\'t play right now',
   '还原': 'Restore',
   '返回播放器': 'Back to player',
@@ -1175,6 +1175,7 @@ const englishTexts = <String, String>{
   '提前就绪下一集，切集更快': 'Preloads the next episode for faster switching',
   '需先开启预加载下一集': 'Turn on "Preload next episode" first',
   '视频缓存上限': 'Video cache limit',
+  '请输入 1 至 {0} 的整数': 'Enter a whole number from 1 to {0}',
   '回看时减少重复加载，关闭会清空本机视频缓存':
       'Reduces reloading on replay. Turning this off clears the video cache on this device.',
   '过滤 HLS 广告': 'Filter HLS ads',
@@ -1267,6 +1268,15 @@ const englishTexts = <String, String>{
       'The app must restart for this to take effect; ongoing downloads will be interrupted.',
   '立即重启': 'Restart now',
   '兼容渲染模式未能保存，请重试': 'Couldn\'t save compatible rendering. Please try again',
+  '视频输出方式': 'Video output',
+  '绿边 绿线 硬解 直通 兼容 播放':
+      'green edges green lines hardware passthrough compatible playback',
+  '标准': 'Standard',
+  '兼容': 'Compatible',
+  '有绿边可选「兼容」，下次播放生效':
+      'Try Compatible if you see green edges. Applies next playback',
+  '仅支持 ExoPlayer 硬解优先或 mpv 硬解直通':
+      'Available with ExoPlayer hardware first or mpv hardware passthrough',
   '兼容渲染': 'Compatible rendering',
   '关闭 Impeller 改用 Skia，需重启生效':
       'Uses Skia instead of Impeller; requires restart',

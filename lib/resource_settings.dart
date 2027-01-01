@@ -20,6 +20,17 @@ class ResourceSettings {
     this.sourceProxies = const {},
   });
   static const defaultPlaybackCacheMiB = 512;
+  static const maxPlaybackCacheMiB = 0x7fffffffffffffff >> 20;
+
+  static int? parsePlaybackCacheMiB(String input, {required bool gigabytes}) {
+    final amount = int.tryParse(input.trim(), radix: 10);
+    final unit = gigabytes ? 1024 : 1;
+    if (amount == null || amount <= 0 || amount > maxPlaybackCacheMiB ~/ unit) {
+      return null;
+    }
+    return amount * unit;
+  }
+
   final String proxyMode, proxyUrl, warning, systemProxyStatus;
   final int catalogConcurrency, downloadConcurrency, playbackCacheMiB;
   final bool downloadBySource, filterHlsAds;
@@ -113,6 +124,17 @@ class SystemProxyMonitor with WidgetsBindingObserver {
   static const _networkChanges = MethodChannel('duanju/network_changes');
   static const _initialWait = Duration(seconds: 1);
   static SystemProxyMonitor? _current;
+
+  static Future<bool?> hasDefaultNetwork() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
+    try {
+      return await _networkChanges
+          .invokeMethod<bool>('hasDefaultNetwork')
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      return null;
+    }
+  }
 
   final Future<bool> Function(Map<String, dynamic>) _update;
   final Future<Map<String, dynamic>?> Function()? _readProxy;
